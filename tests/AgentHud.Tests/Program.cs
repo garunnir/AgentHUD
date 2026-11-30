@@ -110,7 +110,7 @@ try
         pid = Environment.ProcessId, sessionId = "busy-session", updatedAt = now.ToUnixTimeMilliseconds(), status = "busy" }));
     found = await provider.DiscoverAsync(CancellationToken.None);
     Assert(found.Single().State == AgentState.Working, "Claude busy status maps to Working");
-    // 같은 대화를 두 프로세스가 열면(헤드리스 claude -p + VS Code) 둘 다 보여야 함
+    // 같은 대화를 두 프로세스가 열어도 한 줄로 병합
     var sharedId = Guid.NewGuid().ToString();
     var otherPid = System.Diagnostics.Process.GetProcesses().Select(x => x.Id).First(x => x > 0 && x != Environment.ProcessId);
     var sharedPath = Path.Combine(sessionsRoot, "shared.json");
@@ -121,15 +121,16 @@ try
     var sharedRegistry = new AgentSessionRegistry();
     sharedRegistry.Replace(await provider.DiscoverAsync(CancellationToken.None));
     var shared = sharedRegistry.GetAllAgents();
-    Assert(shared.Count == 2, "two live processes on one Claude conversation both stay visible");
-    Assert(shared.Single(x => x.ProcessId == otherPid).Id == $"claude:{sharedId}", "latest-started process keeps the base Id");
-    Assert(shared.Single(x => x.ProcessId == Environment.ProcessId).Id == $"claude:{sharedId}@{Environment.ProcessId}", "older process gets a pid suffix");
-    Assert(shared.All(x => x.ConversationId == sharedId), "pid suffix is stripped from the conversation id");
+    Assert(shared.Count == 1, "two live processes on one Claude conversation merge into one row");
+    Assert(shared.Single().Id == $"claude:{sharedId}" && shared.Single().ConversationId == sharedId, "merged conversation keeps a stable Id");
     Assert(shared.All(x => !x.IsHeadless), "without a -p command line no row is marked headless");
     // 헤드리스 표시는 프로세스 명령줄의 -p/--print로 판단(따옴표 안 인자는 무시)
     var headlessProvider = new ClaudeCodeProvider(testHome, (pid, _) => pid == Environment.ProcessId ? "\"C:\\npm\\claude.exe\" -p --output-format json -n queue" : "claude.exe --resume=x --input-format stream-json");
     var headlessFound = await headlessProvider.DiscoverAsync(CancellationToken.None);
-    Assert(headlessFound.Single(x => x.ProcessId == Environment.ProcessId).IsHeadless && !headlessFound.Single(x => x.ProcessId == otherPid).IsHeadless, "claude -p process is marked headless");
+    Assert(headlessFound.Count == 1 && headlessFound.Single().IsHeadless, "headless and interactive processes share one conversation row");
+    await File.WriteAllTextAsync(sharedPath, System.Text.Json.JsonSerializer.Serialize(new {
+        pid = otherPid, sessionId = sharedId, startedAt = now.ToUnixTimeMilliseconds(), status = "idle" }));
+    Assert((await headlessProvider.DiscoverAsync(CancellationToken.None)).Single().State == AgentState.Working, "idle process does not hide working headless process");
     Assert(headlessFound.All(x => x.OpenHint is null) && headlessFound.All(x => (x with { ProjectPath = testHome }).OpenHint == Loc.T("Session.OpenVsCodeConversation")), "headless row double-click opens the same conversation as the VS Code row");
     Assert(ProcessCommandLine.IsClaudeHeadless("claude --print=text") && !ProcessCommandLine.IsClaudeHeadless("claude \"fix -p flag\"") && !ProcessCommandLine.IsClaudeHeadless("-p"), "headless flag parsing ignores quoted text and the exe token");
     await File.WriteAllTextAsync(sharedPath, System.Text.Json.JsonSerializer.Serialize(new { pid = 2147483647, sessionId = sharedId, status = "busy" }));

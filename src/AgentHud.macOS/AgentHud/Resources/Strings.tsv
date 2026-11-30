@@ -17,10 +17,10 @@ Main.ProjectMemo	Project memo...	프로젝트 메모...
 Main.Dismiss	Hide from HUD	HUD에서 숨기기
 Memo.ProjectHeader	Memo · {0}	메모 · {0}
 Session.Untitled	Untitled	제목 없음
+Session.Headless	headless	헤드리스
+Session.HeadlessTip	This conversation has a headless run (claude -p)	이 대화에 헤드리스 실행(claude -p)이 있습니다
 Session.UnknownProject	Unknown project	알 수 없는 프로젝트
 Session.RateLimitedReset	RateLimited · resets {0:M/d HH:mm}	RateLimited · 리셋 {0:M/d HH:mm}
-Session.Headless	headless	헤드리스
-Session.HeadlessTip	Headless run (claude -p, PID {0})	헤드리스 실행 (claude -p, PID {0})
 Session.OpenVsCodeConversation	Double-click → open conversation in VS Code	더블클릭 → VS Code에서 대화 열기
 Session.OpenVsCodeProject	Double-click → open project in VS Code	더블클릭 → VS Code에서 프로젝트 열기
 Session.OpenCursorProject	Double-click → open project in Cursor	더블클릭 → Cursor에서 프로젝트 열기
