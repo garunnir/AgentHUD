@@ -236,3 +236,7 @@ Settings.AmpWebReady	Agent and Orb usage updates every five minutes.	Agent와 Or
 Settings.AmpWebFailed	Could not refresh Amp usage. Check sign-in in the connection window.	Amp 사용량을 가져오지 못했습니다. 연결 창에서 로그인 상태를 확인하세요.
 Settings.AmpWebChrome	Google Chrome is required to connect Amp usage.	Amp 사용량 연결에는 Google Chrome이 필요합니다.
 Settings.AmpWebPermission	Allow AgentHUD in Accessibility settings to read Amp usage.	Amp 사용량을 읽으려면 접근성 설정에서 AgentHUD를 허용하세요.
+Usage.Image	Image	이미지
+Usage.ImageGroup	Image generation	이미지 생성
+Usage.ImageCount	{0} images	{0}장
+Usage.ImageTip	Estimated from agy logs: /usage does not report the image model limit. The cap is learned from the last time image generation hit its limit.	agy 로그로 추정한 값입니다(/usage는 이미지 모델 한도를 알려 주지 않음). 한도 장수는 마지막으로 이미지 생성이 막혔을 때 기준으로 배웁니다.

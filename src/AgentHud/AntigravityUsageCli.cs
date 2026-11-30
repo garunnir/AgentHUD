@@ -11,10 +11,13 @@ public sealed class AntigravityUsageCli : IDisposable
     private readonly string _logPath;
     private readonly string _workDir;
     private readonly string _conversationsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity-cli", "conversations");
+    private readonly string _cliLogDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity-cli", "log");
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DateTime _lastFetch = DateTime.MinValue, _lastSeenWrite = DateTime.MinValue;
     public AntigravityUsage? Latest { get; private set; }
+    // /usage에 없는 이미지 생성 한도(CLI 로그에서 추정, AntigravityImageQuota 참고)
+    public AntigravityImageQuota? ImageQuota { get; private set; }
     public event Action? Updated;
 
     public AntigravityUsageCli(string dataDirectory)
@@ -43,11 +46,12 @@ public sealed class AntigravityUsageCli : IDisposable
         {
             do
             {
+                ImageQuota = AntigravityImageQuota.Scan(_cliLogDir, DateTime.UtcNow);
                 var write = LatestConversationWrite();
                 var since = DateTime.UtcNow - _lastFetch;
                 // 대화가 바뀌었으면 2분 간격으로, 값이 없으면(로그아웃·실패) 30분 간격으로만 재시도
                 if ((write > _lastSeenWrite && since >= MinInterval) || (Latest is null && since >= RetryInterval)) { _lastSeenWrite = write; await RefreshAsync(); }
-                else if (Latest is not null) Updated?.Invoke(); // 리셋 시각 경과 반영(LimitWindow.PercentAt)
+                else if (Latest is not null || ImageQuota is not null) Updated?.Invoke(); // 리셋 시각 경과·이미지 로그 반영
             } while (await timer.WaitForNextTickAsync(_stop.Token));
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }

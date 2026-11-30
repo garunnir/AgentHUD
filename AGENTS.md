@@ -68,6 +68,7 @@ docs/                       vscode-session-open.md (VS Code URI investigation), 
 | Magic packet → Claude Remote Control | `MagicPacketListener` (UDP, MAC/SecureOn match), `RemoteControlLauncher` (`remote-control -c`, then `--resume --fork-session --remote-control`), `MainWindow.TriggerRemoteControl` |
 | Usage gauges (5h / weekly, pace marker) | `MainWindow.UpdateUsage`, `UsageRow`, `ClaudeUsageApi`, `ClaudeLimitLink` |
 | Antigravity (`agy`) usage gauges | `AntigravityUsage.Parse` (Core, `agy -p /usage --output-format json`), `AntigravityUsageCli` (runs on start + when `~/.gemini/antigravity-cli/conversations` changes) |
+| Antigravity image-generation limit | `AntigravityImageQuota` (Core): `/usage` has no image bucket, so it is estimated from `~/.gemini/antigravity-cli/log/cli-*.log` (non-stream `generateContent` = one image, `generate_image` 429 "reset after" = exhausted; cap learned from the last exhaustion) |
 | Double-click → VS Code | `MainWindow.OpenInVsCode`, `ConversationUri`; background in docs/vscode-session-open.md |
 | Status colors | `StateBrushConverter` |
 | A new setting | property on `MainWindow` + field on the `Placement` record (`SavePlacement`/`RestorePlacement`) + `SettingsWindow.xaml` + strings |

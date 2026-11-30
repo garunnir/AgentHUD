@@ -589,6 +589,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 if (group.Week is { } week) rows.Add(CodexRow(AgentType.Antigravity, UsageRow.Week, week, now) with { Prefix = prefix, GroupName = group.Name });
             }
         }
+        // 이미지 생성 한도는 /usage에 없어 로그에서 추정. 한도를 아직 못 배웠으면(소진된 적 없음) 장수만 글자로
+        if (_antigravity.ImageQuota is { } img)
+        {
+            var row = CodexRow(AgentType.Antigravity, UsageRow.Image, new(img.Exhausted ? 100 : img.Cap is { } c ? Math.Min(100, img.Used * 100.0 / c) : 0, img.ResetsAt), now) with { PacePercent = null, GroupName = Loc.T("Usage.ImageGroup"), TextToolTip = Loc.T("Usage.ImageTip") };
+            rows.Add(img.Cap is { } cap ? row with { BarLabel = $"{Math.Max(0, cap - img.Used)}/{cap}" }
+                : row with { UsedPercent = null, Text = Loc.F("Usage.ImageCount", img.Used) + (row.Text.Length > 0 ? " · " + row.Text : "") });
+        }
         if (!ShowPaceMarker) for (var i = 0; i < rows.Count; i++) rows[i] = rows[i] with { PacePercent = null };
         for (var i = 0; i < rows.Count; i++)
         {
@@ -779,9 +786,10 @@ public sealed record UsageRow(AgentType AgentType, string Label, double? UsedPer
     public const string Api = "api";
     public const string Plan = "plan";
     public const string Fable = "Fable";
+    public const string Image = "image";
     public string DisplayLabel => Prefix + Label switch
     {
-        Week => Loc.T("Usage.Week"), Month => Loc.T("Usage.Month"), Auto => Loc.T("Usage.Auto"), Api => Loc.T("Usage.Api"), Plan => Loc.T("Usage.Plan"), _ => Label
+        Week => Loc.T("Usage.Week"), Month => Loc.T("Usage.Month"), Auto => Loc.T("Usage.Auto"), Api => Loc.T("Usage.Api"), Plan => Loc.T("Usage.Plan"), Image => Loc.T("Usage.Image"), _ => Label
     };
     public string? BarToolTip => PacePercent is { } p ? Loc.F("Usage.PaceTip", p) : null;
     // 같은 에이전트에 한도 그룹이 여럿일 때(Antigravity: Gemini / Claude·GPT) 라벨 앞 접두어와 아이콘 말풍선용 그룹 이름
@@ -791,7 +799,9 @@ public sealed record UsageRow(AgentType AgentType, string Label, double? UsedPer
         + (GroupName is { Length: > 0 } g ? " · " + g : "");
     // 게이지는 남은 비율을 채움
     public double Value => 100 - (UsedPercent ?? 0);
-    public string BarText => $"{Value:0}%";
+    // 퍼센트 대신 막대에 쓸 글자(Antigravity 이미지: 남은 장수/한도)
+    public string? BarLabel { get; init; }
+    public string BarText => BarLabel ?? $"{Value:0}%";
     public System.Windows.Visibility BarVisibility => UsedPercent is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
     public System.Windows.Media.Brush Fill => UsedPercent switch
     {

@@ -973,6 +973,27 @@ finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
     }
 }
 
+// Antigravity image quota from agy CLI log lines (format verified 2026-11-30), fake trace ids.
+{
+    var utc = TimeZoneInfo.Utc;
+    string Ok(string t) => $"I1130 {t}.367686    2856 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent Trace: 0x1 ResponseID: x";
+    const string Stream = "I1130 22:44:00.000000    2856 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2";
+    const string Full = "E1130 23:00:00.821781    2856 generate_image.go:173] error generating image: transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. Your quota will reset after 4h43m7s.: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 4h43m7s.";
+    var lines = new[] { Ok("22:43:18"), Stream, Ok("22:52:44"), Ok("22:59:49"), Full };
+    var events = AgentHud.AntigravityImageQuota.ParseLog("cli-20261130_225830.log", lines, utc).ToList();
+    var reset = new DateTime(2026, 11, 30, 23, 0, 0, DateTimeKind.Utc) + new TimeSpan(4, 43, 7);
+    Assert(events.Count == 4 && events[3].ExhaustedUntilUtc == reset, "Antigravity image log: non-stream generateContent and 429 reset-after are events");
+    var full = AgentHud.AntigravityImageQuota.FromEvents(events, new DateTime(2026, 11, 30, 23, 5, 0, DateTimeKind.Utc));
+    Assert(full is { Exhausted: true, Cap: 3, Used: 3 } && full.ResetsAt == reset, "Antigravity image cap is learned from successes before the 429");
+    Assert(AgentHud.AntigravityImageQuota.FromEvents(events, reset.AddMinutes(1)) is null, "Antigravity image quota hides after reset with no new images");
+    var next = events.Append(new(reset.AddMinutes(10), null)).ToList();
+    var fresh = AgentHud.AntigravityImageQuota.FromEvents(next, reset.AddMinutes(20));
+    Assert(fresh is { Exhausted: false, Cap: 3, Used: 1 } && fresh.ResetsAt == reset.AddMinutes(10) + TimeSpan.FromHours(5), "Antigravity image window restarts at first image after reset and keeps the learned cap");
+    var noCap = AgentHud.AntigravityImageQuota.FromEvents(events.Take(2), new DateTime(2026, 11, 30, 23, 0, 0, DateTimeKind.Utc));
+    Assert(noCap is { Cap: null, Used: 2, Exhausted: false }, "Antigravity image count without a learned cap");
+    Assert(!AgentHud.AntigravityImageQuota.ParseLog("cli-20261231_235900.log", ["I0101 00:10:00.000000 1 http_helpers.go:787] URL: x/v1internal:generateContent Trace: 0x3"], utc).Single().AtUtc.Year.Equals(2026), "Antigravity image log rolls the year over in January");
+}
+
 // Claude limit fixtures contain no real account data.
 {
     var now = new DateTime(2026, 10, 18, 12, 0, 0, DateTimeKind.Utc);
