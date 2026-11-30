@@ -407,6 +407,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else _dismissed[id] = s.DisplayState;
         }
         var next = all.Where(x => !_dismissed.ContainsKey(x.Id) && (x.HasUnreadCompletion || x.IsActive || DateTime.UtcNow - x.LastActivityAt.ToUniversalTime() < TimeSpan.FromSeconds(30))).ToArray();
+        _shownAgents = next.Select(x => x.AgentType).ToHashSet();
         foreach (var session in _limitNotifier.TakeDue(NotifyVisibleOnly ? next : all)) ShowLimitReset(session);
         for (var i = 0; i < next.Length; i++)
         {
@@ -418,8 +419,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(ActiveCount)));
         PropertyChanged?.Invoke(this, new(nameof(HiddenCount)));
     }
-    // 하단 사용량 막대. 감지된 LLM이 없으면 비어 있음
+    // 하단 사용량 막대. 목록에 보이는 세션이 있는 에이전트만 표시(× 로 숨긴 세션은 없는 것으로 봄)
     public ObservableCollection<UsageRow> UsageRows { get; } = [];
+    private HashSet<AgentType> _shownAgents = [];
     // Claude는 서버 한도를 로컬에서 알 수 없어, 사용자가 정한 토큰 예산(백만 단위, 0이면 막대 없이 합계만)을 기준으로 함
     private readonly ClaudeLimitLinks _claudeLink = new(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud"));
     // 켜면 Claude Code 상태줄 스크립트를 등록해 서버 기준 한도를 받아옴(발견된 설정 루트마다 settings.json 수정). 기본값(default)
@@ -596,6 +598,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             rows.Add(img.Cap is { } cap ? row with { BarLabel = $"{Math.Max(0, cap - img.Used)}/{cap}" }
                 : row with { UsedPercent = null, Text = Loc.F("Usage.ImageCount", img.Used) + (row.Text.Length > 0 ? " · " + row.Text : "") });
         }
+        rows.RemoveAll(x => !_shownAgents.Contains(x.AgentType));
         if (!ShowPaceMarker) for (var i = 0; i < rows.Count; i++) rows[i] = rows[i] with { PacePercent = null };
         for (var i = 0; i < rows.Count; i++)
         {

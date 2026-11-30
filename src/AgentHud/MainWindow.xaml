@@ -189,6 +189,11 @@
       </ListBox>
       <!-- 사용량: 감지된 LLM별 5시간·주간 막대 -->
       <ItemsControl Grid.Row="2" Margin="0,6,0,0" ItemsSource="{Binding UsageRows}">
+        <ItemsControl.Style>
+          <Style TargetType="ItemsControl">
+            <Style.Triggers><Trigger Property="HasItems" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+          </Style>
+        </ItemsControl.Style>
         <ItemsControl.ItemTemplate>
           <DataTemplate DataType="{x:Type local:UsageRow}">
             <Grid Margin="0,1">
