@@ -952,6 +952,46 @@ try
     agyAlive = false;
     var noAgy = await agyProvider.DiscoverAsync(CancellationToken.None);
     Assert(noAgy.Single(x => x.Id == "antigravity:run").State == AgentState.Completed && noAgy.All(x => x.Id != "antigravity:live"), "Antigravity RUNNING or open WAL without an agy process is not working");
+    // VS Code 확장(google.google-antigravity 1.13.0): ~/.gemini/antigravity, %3A 인코딩 드라이브 URI, presence/<id>.lock, 대화 URI, 양쪽 DB 중복 병합
+    agyAlive = true;
+    var vscRoot = Path.Combine(agyHome, ".gemini", "antigravity");
+    Directory.CreateDirectory(vscRoot);
+    using (var vdb = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        { DataSource = Path.Combine(vscRoot, "conversation_summaries.db"), Pooling = false }.ToString()))
+    {
+        await vdb.OpenAsync();
+        using var cmd = vdb.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0,
+              last_modified_time datetime NOT NULL, workspace_uris text NOT NULL, status text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "",
+              not_fully_idle numeric NOT NULL DEFAULT false, killed numeric NOT NULL DEFAULT false, last_user_input_time datetime NOT NULL, agent_name text NOT NULL DEFAULT "", PRIMARY KEY (conversation_id));
+            INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, not_fully_idle, killed, last_user_input_time) VALUES
+              ('vsc', 'VS Code Chat', '', 4, '2026-11-30 13:45:00+00:00', '["file:///z%3A/Work/my%20doc%20%231"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:40:00+00:00'),
+              ('earlier', 'Done before', '', 2, '2026-11-30 13:30:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:29:00+00:00'),
+              ('run', 'Stale migrated copy', '', 1, '2026-11-30 13:30:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:29:00+00:00');
+            """;
+        await cmd.ExecuteNonQueryAsync();
+    }
+    var presenceDir = Path.Combine(vscRoot, "presence");
+    Directory.CreateDirectory(presenceDir);
+    var vscLockPath = Path.Combine(presenceDir, "vsc.lock");
+    using (var heldLock = new FileStream(vscLockPath, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite))
+    {
+        var merged = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+        var vsc = merged["vsc"];
+        Assert(vsc.WorktreePath == @"Z:\Work\my doc #1" && vsc.State == AgentState.Idle && vsc.IsActive, "Antigravity VS Code decodes %3A drive URI and marks presence-locked idle chat active");
+        Assert(vsc.ConversationUri == "vscode://google.google-antigravity/open-conversation?cascadeId=vsc" && vsc.OpenHint == Loc.T("Session.OpenVsCodeConversation"), "Antigravity VS Code session supports conversation deep link");
+        Assert(merged["fresh"].ConversationUri is null && merged["fresh"].OpenHint == Loc.T("Session.OpenVsCodeProject"), "Antigravity CLI-only session opens project folder only");
+        Assert(merged["earlier"].ConversationUri == "vscode://google.google-antigravity/open-conversation?cascadeId=earlier", "Duplicate conversation prefers VS Code root on tie");
+        Assert(merged["run"].State == AgentState.Working && merged["run"].SessionTitle == "Make a texture", "Duplicate conversation prefers active/working copy over stale migrated copy");
+        agyAlive = false;
+        var lockedNoAgy = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+        Assert(!lockedNoAgy["vsc"].IsActive, "Antigravity presence lock without an agy process is not active");
+        agyAlive = true;
+    }
+    var unlocked = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+    Assert(!unlocked["vsc"].IsActive, "Antigravity VS Code session becomes inactive once presence lock is released");
+    Assert(agyProvider.WatchRoots.Contains(vscRoot) && agyProvider.WatchRoots.Contains(agyRoot), "Antigravity watches both VS Code and CLI data roots");
 }
 finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
 
@@ -973,16 +1013,18 @@ finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
     }
 }
 
-// Antigravity image quota from agy CLI log lines (format verified 2026-11-30), fake trace ids.
+// Antigravity image quota from brain transcript generate_image calls (format verified 2026-11-30 / 2026-12-01).
 {
-    var utc = TimeZoneInfo.Utc;
-    string Ok(string t) => $"I1130 {t}.367686    2856 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent Trace: 0x1 ResponseID: x";
-    const string Stream = "I1130 22:44:00.000000    2856 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2";
-    const string Full = "E1130 23:00:00.821781    2856 generate_image.go:173] error generating image: transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. Your quota will reset after 4h43m7s.: RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 4h43m7s.";
-    var lines = new[] { Ok("22:43:18"), Stream, Ok("22:52:44"), Ok("22:59:49"), Full };
-    var events = AgentHud.AntigravityImageQuota.ParseLog("cli-20261130_225830.log", lines, utc).ToList();
+    const string CallImg = """{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"generate_image","args":{}}]}""";
+    const string CallSearch = """{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"search_web","args":{}},{"name":"read_file","args":{}}]}""";
+    string Ok(string completedIso) => $$"""{"type":"GENERIC","status":"DONE","created_at":"{{completedIso}}","content":"Created At: {{completedIso}}\nCompleted At: {{completedIso}}\nGenerated image is saved at C:\\tmp\\img.png"}""";
+    const string SearchResult = """{"type":"GENERIC","status":"DONE","created_at":"2026-11-30T22:45:00Z","content":"Created At: 2026-11-30T22:45:00Z\nCompleted At: 2026-11-30T22:45:04Z\nThe search for quota returned..."}""";
+    const string ReadFileMentioningSaved = """{"type":"GENERIC","status":"DONE","created_at":"2026-11-30T22:46:00Z","content":"Showing lines 1-2\n1: Generated image is saved at C:\\tmp\\fake.png"}""";
+    const string Full = """{"type":"GENERIC","status":"ERROR","created_at":"2026-11-30T22:59:59Z","error":"image generation quota exceeded, try again later: transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. Your quota will reset after 4h43m7s.: RESOURCE_EXHAUSTED (code 429)","content":"Created At: 2026-11-30T22:59:59Z\nCompleted At: 2026-11-30T23:00:00Z\nEncountered error"}""";
+    var lines = new[] { CallImg, Ok("2026-11-30T22:43:18Z"), CallSearch, SearchResult, ReadFileMentioningSaved, CallImg, Ok("2026-11-30T22:52:44Z"), CallImg, Ok("2026-11-30T22:59:49Z"), CallImg, Full };
+    var events = AgentHud.AntigravityImageQuota.ParseTranscript(lines).ToList();
     var reset = new DateTime(2026, 11, 30, 23, 0, 0, DateTimeKind.Utc) + new TimeSpan(4, 43, 7);
-    Assert(events.Count == 4 && events[3].ExhaustedUntilUtc == reset, "Antigravity image log: non-stream generateContent and 429 reset-after are events");
+    Assert(events.Count == 4 && events[3].ExhaustedUntilUtc == reset, "Antigravity image transcript counts only generate_image successes and 429 reset-after (ignores search_web/read_file)");
     var full = AgentHud.AntigravityImageQuota.FromEvents(events, new DateTime(2026, 11, 30, 23, 5, 0, DateTimeKind.Utc));
     Assert(full is { Exhausted: true, Cap: 3, Used: 3 } && full.ResetsAt == reset, "Antigravity image cap is learned from successes before the 429");
     Assert(AgentHud.AntigravityImageQuota.FromEvents(events, reset.AddMinutes(1)) is null, "Antigravity image quota hides after reset with no new images");
@@ -991,7 +1033,30 @@ finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
     Assert(fresh is { Exhausted: false, Cap: 3, Used: 1 } && fresh.ResetsAt == reset.AddMinutes(10) + TimeSpan.FromHours(5), "Antigravity image window restarts at first image after reset and keeps the learned cap");
     var noCap = AgentHud.AntigravityImageQuota.FromEvents(events.Take(2), new DateTime(2026, 11, 30, 23, 0, 0, DateTimeKind.Utc));
     Assert(noCap is { Cap: null, Used: 2, Exhausted: false }, "Antigravity image count without a learned cap");
-    Assert(!AgentHud.AntigravityImageQuota.ParseLog("cli-20261231_235900.log", ["I0101 00:10:00.000000 1 http_helpers.go:787] URL: x/v1internal:generateContent Trace: 0x3"], utc).Single().AtUtc.Year.Equals(2026), "Antigravity image log rolls the year over in January");
+    // 여러 brain 디렉터리(VS Code + CLI) 합산 스캔 + 동일 대화 ID 중복 제외
+    var brain1 = Path.Combine(Path.GetTempPath(), "agenthud-brain1-" + Guid.NewGuid());
+    var brain2 = Path.Combine(Path.GetTempPath(), "agenthud-brain2-" + Guid.NewGuid());
+    try
+    {
+        var nowIso = DateTime.UtcNow.AddMinutes(-5).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        void WriteTr(string root, string cid, string body)
+        {
+            var dir = Path.Combine(root, cid, ".system_generated", "logs");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "transcript.jsonl"), body);
+        }
+        WriteTr(brain1, "c1", CallImg + "\n" + Ok(nowIso) + "\n");
+        WriteTr(brain2, "c1", CallImg + "\n" + Ok(nowIso) + "\n"); // 중복 대화 ID는 한 번만 집계
+        WriteTr(brain2, "c2", CallImg + "\n" + Ok(nowIso) + "\n");
+        WriteTr(brain1, "c3", CallSearch + "\n" + SearchResult + "\n"); // search_web은 이미지로 집계하지 않음
+        var combined = AgentHud.AntigravityImageQuota.Scan([brain1, brain2], DateTime.UtcNow);
+        Assert(combined is { Used: 2, Exhausted: false }, "Antigravity image quota scans both VS Code and CLI brain transcripts and deduplicates conversations");
+    }
+    finally
+    {
+        if (Directory.Exists(brain1)) Directory.Delete(brain1, true);
+        if (Directory.Exists(brain2)) Directory.Delete(brain2, true);
+    }
 }
 
 // Claude limit fixtures contain no real account data.

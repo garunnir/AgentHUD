@@ -655,14 +655,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // 프로젝트 창을 먼저 활성화해야 vscode:// URI가 그 창으로 전달됨
         try { using var code = Process.Start(new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "code", path }, CreateNoWindow = true, UseShellExecute = false }); if (code is not null) await code.WaitForExitAsync(); }
         catch { ShellOpen("vscode://file/" + path.Replace('\\', '/')); }
-        if (ConversationUri(session) is { } uri) { await Task.Delay(700); ShellOpen(uri); }
-    }
-    private static string? ConversationUri(AgentSession session)
-    {
-        if (session.AgentType is AgentType.OpenCode or AgentType.Cursor or AgentType.Antigravity) return null; // No verified conversation URI; open the project only.
-        if (session.ConversationId is not { } conversation) return null;
-        var id = Uri.EscapeDataString(conversation);
-        return session.AgentType == AgentType.ClaudeCode ? $"vscode://anthropic.claude-code/open?session={id}" : $"vscode://openai.chatgpt/local/{id}";
+        if (session.ConversationUri is { } uri) { await Task.Delay(700); ShellOpen(uri); }
     }
     private static void ShellOpen(string target) { try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { } }
     private void ToggleExpanded()

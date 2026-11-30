@@ -10,26 +10,33 @@ public sealed class AntigravityUsageCli : IDisposable
     private static readonly TimeSpan MinInterval = TimeSpan.FromMinutes(2), RetryInterval = TimeSpan.FromMinutes(30);
     private readonly string _logPath;
     private readonly string _workDir;
-    private readonly string _conversationsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity-cli", "conversations");
-    private readonly string _cliLogDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity-cli", "log");
+    private readonly string[] _conversationsDirs;
+    private readonly string[] _brainDirs;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DateTime _lastFetch = DateTime.MinValue, _lastSeenWrite = DateTime.MinValue;
     public AntigravityUsage? Latest { get; private set; }
-    // /usage에 없는 이미지 생성 한도(CLI 로그에서 추정, AntigravityImageQuota 참고)
+    // /usage에 없는 이미지 생성 한도(CLI·VS Code 확장 transcript에서 집계, AntigravityImageQuota 참고)
     public AntigravityImageQuota? ImageQuota { get; private set; }
     public event Action? Updated;
 
     public AntigravityUsageCli(string dataDirectory)
     {
+        var gemini = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini");
+        _conversationsDirs = [Path.Combine(gemini, "antigravity", "conversations"), Path.Combine(gemini, "antigravity-cli", "conversations")];
+        _brainDirs = [Path.Combine(gemini, "antigravity", "brain"), Path.Combine(gemini, "antigravity-cli", "brain")];
         _workDir = Path.Combine(dataDirectory, "agy");
         _logPath = Path.Combine(_workDir, "agy-usage.log");
     }
 
     public static string? FindAgy()
     {
-        var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin", "agy.exe");
-        if (File.Exists(local)) return local;
+        foreach (var candidate in new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin", "agy.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "bin", "agy.exe")
+        })
+            if (File.Exists(candidate)) return candidate;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             try { var candidate = Path.Combine(dir.Trim('"'), "agy.exe"); if (File.Exists(candidate)) return candidate; }
@@ -46,7 +53,7 @@ public sealed class AntigravityUsageCli : IDisposable
         {
             do
             {
-                ImageQuota = AntigravityImageQuota.Scan(_cliLogDir, DateTime.UtcNow);
+                ImageQuota = AntigravityImageQuota.Scan(_brainDirs, DateTime.UtcNow);
                 var write = LatestConversationWrite();
                 var since = DateTime.UtcNow - _lastFetch;
                 // 대화가 바뀌었으면 2분 간격으로, 값이 없으면(로그아웃·실패) 30분 간격으로만 재시도
@@ -59,8 +66,18 @@ public sealed class AntigravityUsageCli : IDisposable
 
     private DateTime LatestConversationWrite()
     {
-        try { return Directory.Exists(_conversationsDir) ? Directory.EnumerateFiles(_conversationsDir).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty().Max() : default; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return default; }
+        DateTime latest = default;
+        foreach (var dir in _conversationsDirs)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                var write = Directory.EnumerateFiles(dir).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty().Max();
+                if (write > latest) latest = write;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return latest;
     }
 
     public async Task RefreshAsync()

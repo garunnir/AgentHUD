@@ -34,13 +34,22 @@ public sealed record AgentSession
     public string DisplayTitle => string.IsNullOrWhiteSpace(SessionTitle) ? Loc.T("Session.Untitled") : SessionTitle;
     // Execution modes of the live processes sharing this conversation.
     public bool IsHeadless { get; init; }
+    // Antigravity: VS Code 확장(~/.gemini/antigravity) 세션만 대화 URI로 열 수 있음 (CLI 전용 ~/.gemini/antigravity-cli는 프로젝트 폴더만)
+    public bool SupportsConversationUri { get; init; }
+    // 더블클릭 시 VS Code에 전달할 대화 URI (확장 핸들러가 확인된 에이전트만)
+    public string? ConversationUri => ConversationId is not { } conversation ? null : AgentType switch
+    {
+        AgentType.ClaudeCode => $"vscode://anthropic.claude-code/open?session={Uri.EscapeDataString(conversation)}",
+        AgentType.Codex => $"vscode://openai.chatgpt/local/{Uri.EscapeDataString(conversation)}",
+        AgentType.Antigravity when SupportsConversationUri => $"vscode://google.google-antigravity/open-conversation?cascadeId={Uri.EscapeDataString(conversation)}",
+        _ => null
+    };
     // 행에 마우스를 올리면 제목 자리에 보이는 더블클릭 동작 (MainWindow.OpenInVsCode와 맞출 것)
     public string? OpenHint => string.IsNullOrWhiteSpace(WorktreePath ?? ProjectPath) ? null : Loc.T(AgentType switch
     {
         AgentType.Cursor => "Session.OpenCursorProject",
-        AgentType.OpenCode or AgentType.Antigravity => "Session.OpenVsCodeProject",
-        _ when ConversationId is null => "Session.OpenVsCodeProject",
-        _ => "Session.OpenVsCodeConversation"
+        _ when ConversationUri is not null => "Session.OpenVsCodeConversation",
+        _ => "Session.OpenVsCodeProject"
     });
     public bool HasOpenHint => OpenHint is not null;
     public string? CurrentTask { get; init; }

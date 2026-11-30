@@ -60,15 +60,15 @@ docs/                       vscode-session-open.md (VS Code URI investigation), 
 | Session state is wrong for Claude | `ClaudeCodeProvider.MapState`, `ReadTranscriptAsync` (AskUserQuestion, ScheduleWakeup, background tasks, rate_limit errors, token usage) |
 | Session state is wrong for Codex | `CodexProvider.DiscoverAsync` (event → state mapping, `request_user_input`, `ActiveWindow`) |
 | Session state is wrong for OpenCode | `OpenCodeProvider` (`MapV2State` over `session_v2` + `session_message` for v2, `MapState` over `session` + `message` + `part` for v1) |
-| Session state is wrong for Antigravity (`agy`) | `AntigravityProvider` (`~/.gemini/antigravity-cli/conversation_summaries.db`: `status`, `not_fully_idle`, `killed`; subagent rows hidden; open `conversations/<id>.db-wal` covers runs whose summary row is not written yet; working only while an `agy` process is alive) |
+| Session state is wrong for Antigravity (`agy`) | `AntigravityProvider` (`~/.gemini/antigravity` for the VS Code extension `google.google-antigravity` and `~/.gemini/antigravity-cli` for CLI; `conversation_summaries.db`: `status`, `not_fully_idle`, `killed`; subagent rows hidden; `presence/<id>.lock` OS lock marks open sessions active while idle; open `conversations/<id>.db-wal` covers runs whose summary row is not written yet; working only while an `agy` process is alive) |
 | Green check / completion behavior | `AgentSessionRegistry.TrackCompletion`, `AgentSession.DisplayState` |
 | Usage-limit reset time parsing | `RateLimitParser.ParseReset`, `CodexProvider.ExhaustedWindowReset` |
 | Claude limit source choice / staleness | `ClaudeLimitPolicy`, `ClaudeLimitSnapshot` (`src/AgentHud.Core/ClaudeLimits.cs`), `ClaudeLimitLink`, `ClaudeUsageApi.Snapshot`/`Enabled` |
 | Auto-resume command line / CLI lookup | `AutoResumer.CreateStartInfo`, `FindOnPath`, `NewestExtensionBinary` |
 | Magic packet → Claude Remote Control | `MagicPacketListener` (UDP, MAC/SecureOn match), `RemoteControlLauncher` (`remote-control -c`, then `--resume --fork-session --remote-control`), `MainWindow.TriggerRemoteControl` |
 | Usage gauges (5h / weekly, pace marker) | `MainWindow.UpdateUsage`, `UsageRow`, `ClaudeUsageApi`, `ClaudeLimitLink` |
-| Antigravity (`agy`) usage gauges | `AntigravityUsage.Parse` (Core, `agy -p /usage --output-format json`), `AntigravityUsageCli` (runs on start + when `~/.gemini/antigravity-cli/conversations` changes) |
-| Antigravity image-generation limit | `AntigravityImageQuota` (Core): `/usage` has no image bucket, so it is estimated from `~/.gemini/antigravity-cli/log/cli-*.log` (non-stream `generateContent` = one image, `generate_image` 429 "reset after" = exhausted; cap learned from the last exhaustion) |
+| Antigravity (`agy`) usage gauges | `AntigravityUsage.Parse` (Core, `agy -p /usage --output-format json`), `AntigravityUsageCli` (runs on start + when `~/.gemini/antigravity/conversations` or `~/.gemini/antigravity-cli/conversations` changes) |
+| Antigravity image-generation limit | `AntigravityImageQuota` (Core): `/usage` has no image bucket, so it is counted from `generate_image` tool calls in `~/.gemini/{antigravity,antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl` (`DONE` with `Generated image is saved at ` = one image, `ERROR` with `image generation quota exceeded` + `RESOURCE_EXHAUSTED` + `reset after` = exhausted; cap learned from the last exhaustion) |
 | Double-click → VS Code | `MainWindow.OpenInVsCode`, `ConversationUri`; background in docs/vscode-session-open.md |
 | Status colors | `StateBrushConverter` |
 | A new setting | property on `MainWindow` + field on the `Placement` record (`SavePlacement`/`RestorePlacement`) + `SettingsWindow.xaml` + strings |
