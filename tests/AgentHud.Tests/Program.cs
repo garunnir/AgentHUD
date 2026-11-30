@@ -873,6 +873,106 @@ finally { if (Directory.Exists(cursorAppData)) Directory.Delete(cursorAppData, t
     }
 }
 
+// Antigravity discovery uses an isolated conversation_summaries.db fixture, never the user's ~/.gemini.
+var agyHome = Path.Combine(Path.GetTempPath(), "agenthud-agy-" + Guid.NewGuid());
+try
+{
+    var agyClock = new TestTimeProvider { Now = new DateTimeOffset(2026, 11, 30, 14, 0, 0, TimeSpan.Zero) };
+    var agyAlive = true;
+    var agyProvider = new AntigravityProvider(agyHome, agyClock, () => agyAlive);
+    Assert((await agyProvider.DiscoverAsync(CancellationToken.None)).Count == 0, "missing Antigravity database is empty");
+    var agyRoot = Path.Combine(agyHome, ".gemini", "antigravity-cli");
+    Directory.CreateDirectory(agyRoot);
+    using (var db = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        { DataSource = Path.Combine(agyRoot, "conversation_summaries.db"), Pooling = false }.ToString()))
+    {
+        await db.OpenAsync();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0,
+              last_modified_time datetime NOT NULL, workspace_uris text NOT NULL, status text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "",
+              not_fully_idle numeric NOT NULL DEFAULT false, killed numeric NOT NULL DEFAULT false, last_user_input_time datetime NOT NULL, agent_name text NOT NULL DEFAULT "", PRIMARY KEY (conversation_id));
+            INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, not_fully_idle, killed, last_user_input_time) VALUES
+              ('run', '', 'Make a texture' || char(10) || 'details', 6, '2026-11-30 13:59:00.1+00:00', '["file:///C:/work/%EB%AC%B8%EC%84%9C"]', 'CASCADE_RUN_STATUS_RUNNING', '', 0, 0, '2026-11-30 13:58:00+00:00'),
+              ('sub', '', '', 3, '2026-11-30 13:59:30+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', 'done', 0, 0, '0001-01-01 00:00:00+00:00'),
+              ('done', 'Apple icon', 'x', 4, '2026-11-30 13:50:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 1, 0, '2026-11-30 13:49:00+00:00'),
+              ('dead', '', 'k', 2, '2026-11-30 13:40:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 1, '2026-11-30 13:40:00+00:00'),
+              ('old', 'Old', '', 2, '2026-11-30 10:00:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 10:00:00+00:00'),
+              ('fresh', 'Just done', '', 2, '2026-11-30 13:59:10+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:59:00+00:00'),
+              ('earlier', 'Done before', '', 2, '2026-11-30 13:30:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:29:00+00:00'),
+              ('nowhere', 'No ws', '', 2, '2026-11-30 13:59:00+00:00', '[]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-11-30 13:59:00+00:00');
+            UPDATE conversation_summaries SET agent_name = 'image-generator' WHERE conversation_id = 'sub';
+            """;
+        await cmd.ExecuteNonQueryAsync();
+    }
+    var agySessions = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+    Assert(agySessions.Keys.Order().SequenceEqual(["dead", "done", "earlier", "fresh", "run"]), "Antigravity skips old, workspace-less and subagent conversations");
+    var agyRun = agySessions["run"];
+    Assert(agyRun.AgentType == AgentType.Antigravity && agyRun.State == AgentState.Working && agyRun.WorktreePath == @"C:\work\문서"
+        && agyRun.SessionTitle == "Make a texture" && agyRun.StartedAt == new DateTime(2026, 11, 30, 13, 58, 0, DateTimeKind.Utc), "Antigravity maps running status, decoded workspace and preview title");
+    Assert(agySessions["done"].State == AgentState.Working && agySessions["done"].SessionTitle == "Apple icon", "Antigravity not_fully_idle (subagent running) stays working");
+    Assert(agySessions["fresh"].State == AgentState.Completed && agySessions["earlier"].State == AgentState.Idle, "Antigravity marks only recently finished conversations completed");
+    Assert(agySessions["dead"].State == AgentState.Stopped, "Antigravity killed conversation is stopped");
+    // headless `agy -p`: 요약 행이 아직 없는 대화는 열린 대화 DB(-wal)로 찾는다
+    var agyConversations = Path.Combine(agyRoot, "conversations");
+    Directory.CreateDirectory(agyConversations);
+    var workspaceUri = System.Text.Encoding.UTF8.GetBytes("file:///C:/work/headless");
+    var gitUri = System.Text.Encoding.UTF8.GetBytes("file:///C:/work");
+    byte[] inner = [0x0a, (byte)workspaceUri.Length, .. workspaceUri, 0x12, (byte)gitUri.Length, .. gitUri];
+    byte[] metadata = [0x0a, (byte)inner.Length, .. inner, 0x12, 0x01, 0x00];
+    Assert(AntigravityProvider.WorkspaceFromMetadata(metadata) == @"C:\work\headless" && AntigravityProvider.WorkspaceFromMetadata([0x0a, 0x05, 0x0a]) is null, "Antigravity reads workspace URI from trajectory metadata protobuf");
+    using (var live = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        { DataSource = Path.Combine(agyConversations, "live.db"), Pooling = false }.ToString()))
+    {
+        await live.OpenAsync();
+        using var cmd = live.CreateCommand();
+        cmd.CommandText = "CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id)); INSERT INTO trajectory_metadata_blob (data) VALUES ($data);";
+        cmd.Parameters.AddWithValue("$data", metadata);
+        await cmd.ExecuteNonQueryAsync();
+    }
+    var liveTranscript = Path.Combine(agyRoot, "brain", "live", ".system_generated", "logs");
+    Directory.CreateDirectory(liveTranscript);
+    File.WriteAllText(Path.Combine(liveTranscript, "transcript.jsonl"), """{"type":"USER_INPUT","content":"<USER_REQUEST>\nMake a ground texture\nmore\n</USER_REQUEST>"}""" + "\n");
+    void Wal(string id, DateTime at, int size = 32) { var p = Path.Combine(agyConversations, id + ".db-wal"); File.WriteAllBytes(p, new byte[size]); File.SetLastWriteTimeUtc(p, at); }
+    Wal("live", agyClock.Now.UtcDateTime.AddSeconds(-5));
+    // 실행 중인 서브에이전트: 요약 행은 없지만 부모 brain에 subagents/<id>.json이 있다
+    var subagents = Path.Combine(agyRoot, "brain", "live", ".system_generated", "subagents");
+    Directory.CreateDirectory(subagents);
+    File.WriteAllText(Path.Combine(subagents, "livesub.json"), "{}");
+    Wal("livesub", agyClock.Now.UtcDateTime.AddSeconds(-5));
+    Wal("run",agyClock.Now.UtcDateTime.AddSeconds(-5), size: 0); // 빈 -wal은 읽기 전용 연결이 남긴 흔적
+    Wal("crashed", agyClock.Now.UtcDateTime.AddHours(-2));
+    Wal("dead", agyClock.Now.UtcDateTime.AddSeconds(-5)); // killed 행: 요약 뒤에 쓰였어도 중지 유지
+    var withLive = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+    Assert(withLive.TryGetValue("live", out var liveSession) && liveSession.State == AgentState.Working && liveSession.IsActive
+        && liveSession.WorktreePath == @"C:\work\headless" && liveSession.SessionTitle == "Make a ground texture", "Antigravity shows running headless conversation before its summary row exists");
+    Assert(!withLive.ContainsKey("livesub"), "Antigravity hides a running subagent before its summary row exists");
+    Assert(!withLive.ContainsKey("crashed") && withLive["dead"].State == AgentState.Stopped, "Antigravity ignores leftover WAL and keeps killed stopped");
+    Assert(withLive["run"].LastActivityAt == new DateTime(2026, 11, 30, 13, 59, 0, 100, DateTimeKind.Utc), "Antigravity ignores empty WAL files");
+    agyAlive = false;
+    var noAgy = await agyProvider.DiscoverAsync(CancellationToken.None);
+    Assert(noAgy.Single(x => x.Id == "antigravity:run").State == AgentState.Completed && noAgy.All(x => x.Id != "antigravity:live"), "Antigravity RUNNING or open WAL without an agy process is not working");
+}
+finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
+
+// Antigravity `agy -p /usage --output-format json` fixture (shape verified 2026-11-30), no real account data.
+{
+    var fetched = new DateTime(2026, 11, 30, 14, 0, 0, DateTimeKind.Utc);
+    var json = """{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-07T13:39:16Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-30T18:39:16Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}""";
+    var agy = AgentHud.AntigravityUsage.Parse(json, fetched);
+    var gemini = agy.Groups[0];
+    Assert(agy.Groups.Count == 2 && gemini.Name == "Gemini Models" && gemini.FiveHour!.UsedPercent == 50 && gemini.Week!.UsedPercent == 25, "Antigravity used = 1 - remaining_fraction");
+    Assert(gemini.FiveHour!.ResetsAt == new DateTime(2026, 11, 30, 18, 39, 16, DateTimeKind.Utc) && gemini.InUse, "Antigravity reset_time parses as UTC");
+    Assert(!agy.Groups[1].InUse && agy.Groups[1].Week!.ResetsAt == DateTime.MaxValue && agy.Groups[1].Week!.UsedPercent == 0, "Antigravity epoch reset means unused group");
+    foreach (var invalid in new[] { "{}", """{"command":{"data":{"groups":[]}}}""", """{"command":{"name":"usage","data":{"groups":[{"name":"x","buckets":[{"window":"5h"}]}]}}}""" })
+    {
+        var rejected = false;
+        try { AgentHud.AntigravityUsage.Parse(invalid, fetched); }
+        catch (Exception e) when (e is FormatException or System.Text.Json.JsonException) { rejected = true; }
+        Assert(rejected, "Antigravity rejects output without usage buckets");
+    }
+}
+
 // Claude limit fixtures contain no real account data.
 {
     var now = new DateTime(2026, 10, 18, 12, 0, 0, DateTimeKind.Utc);

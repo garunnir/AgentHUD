@@ -60,12 +60,14 @@ docs/                       vscode-session-open.md (VS Code URI investigation), 
 | Session state is wrong for Claude | `ClaudeCodeProvider.MapState`, `ReadTranscriptAsync` (AskUserQuestion, ScheduleWakeup, background tasks, rate_limit errors, token usage) |
 | Session state is wrong for Codex | `CodexProvider.DiscoverAsync` (event → state mapping, `request_user_input`, `ActiveWindow`) |
 | Session state is wrong for OpenCode | `OpenCodeProvider` (`MapV2State` over `session_v2` + `session_message` for v2, `MapState` over `session` + `message` + `part` for v1) |
+| Session state is wrong for Antigravity (`agy`) | `AntigravityProvider` (`~/.gemini/antigravity-cli/conversation_summaries.db`: `status`, `not_fully_idle`, `killed`; subagent rows hidden; open `conversations/<id>.db-wal` covers runs whose summary row is not written yet; working only while an `agy` process is alive) |
 | Green check / completion behavior | `AgentSessionRegistry.TrackCompletion`, `AgentSession.DisplayState` |
 | Usage-limit reset time parsing | `RateLimitParser.ParseReset`, `CodexProvider.ExhaustedWindowReset` |
 | Claude limit source choice / staleness | `ClaudeLimitPolicy`, `ClaudeLimitSnapshot` (`src/AgentHud.Core/ClaudeLimits.cs`), `ClaudeLimitLink`, `ClaudeUsageApi.Snapshot`/`Enabled` |
 | Auto-resume command line / CLI lookup | `AutoResumer.CreateStartInfo`, `FindOnPath`, `NewestExtensionBinary` |
 | Magic packet → Claude Remote Control | `MagicPacketListener` (UDP, MAC/SecureOn match), `RemoteControlLauncher` (`remote-control -c`, then `--resume --fork-session --remote-control`), `MainWindow.TriggerRemoteControl` |
 | Usage gauges (5h / weekly, pace marker) | `MainWindow.UpdateUsage`, `UsageRow`, `ClaudeUsageApi`, `ClaudeLimitLink` |
+| Antigravity (`agy`) usage gauges | `AntigravityUsage.Parse` (Core, `agy -p /usage --output-format json`), `AntigravityUsageCli` (runs on start + when `~/.gemini/antigravity-cli/conversations` changes) |
 | Double-click → VS Code | `MainWindow.OpenInVsCode`, `ConversationUri`; background in docs/vscode-session-open.md |
 | Status colors | `StateBrushConverter` |
 | A new setting | property on `MainWindow` + field on the `Placement` record (`SavePlacement`/`RestorePlacement`) + `SettingsWindow.xaml` + strings |
@@ -101,6 +103,6 @@ macOS: `./scripts/build_app.sh` (output `src/AgentHud.macOS/dist/AgentHud.app`).
 
 ## Runtime files
 
-`%LOCALAPPDATA%\AgentHud\`: `placement.json` (window position + all settings), `memos.json`, `auto-resume.log`, `remote-control.log`, `claude-statusline.ps1` + `claude-limits.json` + `claude-statusline-inner.txt` (status-line link, default on; chains/restores any existing user status line; non-default config roots get the same files under `claude-roots/<name>-<hash>/`), `claude-session.bin` (DPAPI-encrypted claude.ai sessionKey, opt-in advanced option), `webview2/` (WebView2 profile), `update/` (downloaded release zip, staged files, `apply-update.ps1`, `update.log`).
+`%LOCALAPPDATA%\AgentHud\`: `placement.json` (window position + all settings), `memos.json`, `auto-resume.log`, `remote-control.log`, `claude-statusline.ps1` + `claude-limits.json` + `claude-statusline-inner.txt` (status-line link, default on; chains/restores any existing user status line; non-default config roots get the same files under `claude-roots/<name>-<hash>/`), `claude-session.bin` (DPAPI-encrypted claude.ai sessionKey, opt-in advanced option), `webview2/` (WebView2 profile), `agy/` (working dir + `agy-usage.log` for the Antigravity usage query), `update/` (downloaded release zip, staged files, `apply-update.ps1`, `update.log`).
 
 macOS: `~/Library/Application Support/AgentHud/` holds the equivalent `claude-statusline.sh` + `claude-limits.json` + `claude-statusline-inner.txt` (see `ClaudeLimitLink.swift`). No sessionKey API is ported to macOS.

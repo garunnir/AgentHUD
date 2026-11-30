@@ -373,11 +373,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _codex = new CodexProvider(home);
         _claudeApi.Updated += () => Dispatcher.BeginInvoke(() => { RefreshClaudeAccountUi(); UpdateUsage(_registry.GetAllAgents()); });
-        Closed += (_, _) => { _claudeApi.Dispose(); _openCodeGo.Dispose(); _cursorUsage.Dispose(); _updater.Dispose(); };
+        Closed += (_, _) => { _claudeApi.Dispose(); _openCodeGo.Dispose(); _cursorUsage.Dispose(); _antigravity.Dispose(); _updater.Dispose(); };
         RefreshClaudeAccountUi();
         _openCodeGo.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(OpenCodeGoStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _cursorUsage.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(CursorUsageStatus))); UpdateUsage(_registry.GetAllAgents()); });
-        _discovery = new AgentDiscoveryService([new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider()], _registry);
+        _antigravity.Updated += () => Dispatcher.BeginInvoke(() => UpdateUsage(_registry.GetAllAgents()));
+        _discovery = new AgentDiscoveryService([new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), new AntigravityProvider(home)], _registry);
         _registry.Changed += (_, _) => Dispatcher.Invoke(UpdateSessions);
         ContentRendered += (_, _) => _desktopFollower ??= new VirtualDesktopFollower(new WindowInteropHelper(this).Handle);
         Closed += (_, _) => { _desktopFollower?.Dispose(); SleepInhibitor.Set(false); };
@@ -385,7 +386,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Closed += (_, _) => _magicListener?.Dispose();
         _discord.WebhookUrl = DiscordWebhookStore.Load();
         _discord.LogDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud");
-        Loaded += (_, _) => { RestorePlacement(); _discovery.Start(); _claudeApi.Start(); _openCodeGo.Start(); _cursorUsage.Start(); StartUpdateTimer(); };
+        Loaded += (_, _) => { RestorePlacement(); _discovery.Start(); _claudeApi.Start(); _openCodeGo.Start(); _cursorUsage.Start(); _antigravity.Start(); StartUpdateTimer(); };
         Closing += OnClosing;
         // 최소화 중 세션 수가 바뀌어 폭이 변해도 오른쪽 끝을 고정
         SizeChanged += (_, _) => { if (_minimized) Left = _anchorRight - ActualWidth; };
@@ -494,6 +495,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private static readonly string DataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud");
     private readonly OpenCodeGoUsageApi _openCodeGo = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud"));
     private readonly CursorUsageApi _cursorUsage = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud"));
+    private readonly AntigravityUsageCli _antigravity = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud"));
     public string OpenCodeWorkspaceId { get => _openCodeGo.WorkspaceId; set { _openCodeGo.WorkspaceId = value; PropertyChanged?.Invoke(this, new(nameof(OpenCodeWorkspaceId))); } }
     public string OpenCodeGoStatus => _openCodeGo.Status;
     public string CursorUsageStatus => _cursorUsage.Status;
@@ -576,6 +578,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             }
             else if (_cursorUsage.HasCookies) rows.Add(new(AgentType.Cursor, "Cursor", null, CursorUsageStatus));
         }
+        // agy는 세션 목록을 읽지 않으므로 설치·로그인돼 값이 있으면 표시. 한 번도 안 쓴 그룹(100%, 리셋 없음)은 숨기되 전부 미사용이면 첫 그룹만
+        if (_antigravity.Latest is { } agy)
+        {
+            var groups = agy.Groups.Where(g => g.InUse).DefaultIfEmpty(agy.Groups[0]).ToArray();
+            foreach (var group in groups)
+            {
+                var prefix = group == agy.Groups[0] ? null : group.Name[..Math.Min(1, group.Name.Length)] + " ";
+                if (group.FiveHour is { } five) rows.Add(CodexRow(AgentType.Antigravity, "5h", five, now) with { Prefix = prefix, GroupName = group.Name });
+                if (group.Week is { } week) rows.Add(CodexRow(AgentType.Antigravity, UsageRow.Week, week, now) with { Prefix = prefix, GroupName = group.Name });
+            }
+        }
         if (!ShowPaceMarker) for (var i = 0; i < rows.Count; i++) rows[i] = rows[i] with { PacePercent = null };
         for (var i = 0; i < rows.Count; i++)
         {
@@ -636,7 +649,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private static string? ConversationUri(AgentSession session)
     {
-        if (session.AgentType is AgentType.OpenCode or AgentType.Cursor) return null; // No verified conversation URI; open the project only.
+        if (session.AgentType is AgentType.OpenCode or AgentType.Cursor or AgentType.Antigravity) return null; // No verified conversation URI; open the project only.
         if (session.ConversationId is not { } conversation) return null;
         var id = Uri.EscapeDataString(conversation);
         return session.AgentType == AgentType.ClaudeCode ? $"vscode://anthropic.claude-code/open?session={id}" : $"vscode://openai.chatgpt/local/{id}";
@@ -766,12 +779,16 @@ public sealed record UsageRow(AgentType AgentType, string Label, double? UsedPer
     public const string Api = "api";
     public const string Plan = "plan";
     public const string Fable = "Fable";
-    public string DisplayLabel => Label switch
+    public string DisplayLabel => Prefix + Label switch
     {
         Week => Loc.T("Usage.Week"), Month => Loc.T("Usage.Month"), Auto => Loc.T("Usage.Auto"), Api => Loc.T("Usage.Api"), Plan => Loc.T("Usage.Plan"), _ => Label
     };
     public string? BarToolTip => PacePercent is { } p ? Loc.F("Usage.PaceTip", p) : null;
-    public string AgentName => AgentType switch { AgentType.ClaudeCode => "Claude", AgentType.OpenCode => "OpenCode", AgentType.Cursor => "Cursor", _ => "Codex" };
+    // 같은 에이전트에 한도 그룹이 여럿일 때(Antigravity: Gemini / Claude·GPT) 라벨 앞 접두어와 아이콘 말풍선용 그룹 이름
+    public string? Prefix { get; init; }
+    public string? GroupName { get; init; }
+    public string AgentName => (AgentType switch { AgentType.ClaudeCode => "Claude", AgentType.OpenCode => "OpenCode", AgentType.Cursor => "Cursor", AgentType.Antigravity => "Antigravity", _ => "Codex" })
+        + (GroupName is { Length: > 0 } g ? " · " + g : "");
     // 게이지는 남은 비율을 채움
     public double Value => 100 - (UsedPercent ?? 0);
     public string BarText => $"{Value:0}%";

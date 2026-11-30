@@ -38,7 +38,7 @@ public sealed record AgentSession
     public string? OpenHint => string.IsNullOrWhiteSpace(WorktreePath ?? ProjectPath) ? null : Loc.T(AgentType switch
     {
         AgentType.Cursor => "Session.OpenCursorProject",
-        AgentType.OpenCode => "Session.OpenVsCodeProject",
+        AgentType.OpenCode or AgentType.Antigravity => "Session.OpenVsCodeProject",
         _ when ConversationId is null => "Session.OpenVsCodeProject",
         _ => "Session.OpenVsCodeConversation"
     });
@@ -67,6 +67,6 @@ public sealed record AgentSession
     public LimitWindow? SecondaryLimit { get; init; }
     public string StatusTip => RateLimitResetAt is { } reset && DisplayState == AgentState.RateLimited
         ? Loc.F("Session.RateLimitedReset", reset.ToLocalTime()) : DisplayState.ToString();
-    public string DisplayName => AgentType switch { AgentType.ClaudeCode => "Claude", AgentType.OpenCode => "OpenCode", AgentType.Cursor => "Cursor", _ => "Codex" };
+    public string DisplayName => AgentType switch { AgentType.ClaudeCode => "Claude", AgentType.OpenCode => "OpenCode", AgentType.Cursor => "Cursor", AgentType.Antigravity => "Antigravity", _ => "Codex" };
     public string ProjectName => string.IsNullOrWhiteSpace(ProjectPath) ? Loc.T("Session.UnknownProject") : Path.GetFileName(ProjectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 }
