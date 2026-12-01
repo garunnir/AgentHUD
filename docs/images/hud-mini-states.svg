@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="456" viewBox="0 0 640 456" role="img" aria-label="Agent HUD 최소화 모드 상태 표시 범례">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="500" viewBox="0 0 640 500" role="img" aria-label="Agent HUD 최소화 모드 상태 표시 범례">
   <style>
     text { font-family: "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
     .label { fill: #91A0B5; font-size: 12px; font-weight: 600; letter-spacing: 1.2px; }
@@ -19,7 +19,7 @@
     <text id="ex" class="sym" x="6" y="9.6" text-anchor="middle" dominant-baseline="central">!</text>
   </defs>
 
-  <rect width="640" height="456" rx="12" fill="#1B2029"/>
+  <rect width="640" height="500" rx="12" fill="#1B2029"/>
 
   <text class="label" x="24" y="34">AGENT HUD · 최소화 모드</text>
   <text class="sub" x="24" y="54">세션마다 표시 하나 · 2배 확대</text>
@@ -29,7 +29,7 @@
   <g transform="translate(292 20) scale(2)">
     <use xlink:href="#dot" x="0"   fill="#00BFFF" class="pulse"/>
     <use xlink:href="#dot" x="16"  fill="#00BFFF" class="pulse"/>
-    <use xlink:href="#dot" x="32"  fill="#00BFFF" class="pulse"/>
+    <use xlink:href="#dot" x="32"  fill="#20B2AA"/>
     <use xlink:href="#dot" x="48"  fill="#FFD700"/>
     <use xlink:href="#dot" x="64"  fill="#FFD700"/>
     <use xlink:href="#check" x="80" stroke="#32CD32"/>
@@ -46,31 +46,35 @@
   <text class="state" x="68" y="117">Starting · Working · Thinking</text>
   <text class="desc" x="330" y="117"><tspan fill="#FFFFFF">작업 중</tspan> · 깜박임, 기다리면 됨</text>
 
-  <g transform="translate(24 138) scale(2)"><use xlink:href="#dot" fill="#FFD700"/></g>
-  <text class="state" x="68" y="161">WaitingForInput · Approval</text>
-  <text class="desc" x="330" y="161"><tspan fill="#FFFFFF">내 차례</tspan> · 답변이나 승인 필요</text>
+  <g transform="translate(24 138) scale(2)"><use xlink:href="#dot" fill="#20B2AA"/></g>
+  <text class="state" x="68" y="161">Monitoring</text>
+  <text class="desc" x="330" y="161"><tspan fill="#FFFFFF">결과 대기 중</tspan> · 고정, 백그라운드·모니터</text>
 
-  <g transform="translate(24 182) scale(2)"><use xlink:href="#q" fill="#FFD700"/></g>
-  <text class="state" x="68" y="205">WaitingForInput</text>
-  <text class="desc" x="330" y="205"><tspan fill="#FFFFFF">질문 답변 대기</tspan> · 기호 표시 켰을 때</text>
+  <g transform="translate(24 182) scale(2)"><use xlink:href="#dot" fill="#FFD700"/></g>
+  <text class="state" x="68" y="205">WaitingForInput · Approval</text>
+  <text class="desc" x="330" y="205"><tspan fill="#FFFFFF">내 차례</tspan> · 답변이나 승인 필요</text>
 
-  <g transform="translate(24 226) scale(2)"><use xlink:href="#ex" fill="#FFD700"/></g>
-  <text class="state" x="68" y="249">WaitingForApproval</text>
-  <text class="desc" x="330" y="249"><tspan fill="#FFFFFF">실행 승인 대기</tspan> · 기호 표시 켰을 때</text>
+  <g transform="translate(24 226) scale(2)"><use xlink:href="#q" fill="#FFD700"/></g>
+  <text class="state" x="68" y="249">WaitingForInput</text>
+  <text class="desc" x="330" y="249"><tspan fill="#FFFFFF">질문 답변 대기</tspan> · 기호 표시 켰을 때</text>
 
-  <g transform="translate(24 270) scale(2)"><use xlink:href="#check" stroke="#32CD32"/></g>
-  <text class="state" x="68" y="293">Completed</text>
-  <text class="desc" x="330" y="293"><tspan fill="#FFFFFF">방금 끝남</tspan> · 열거나 5분 뒤 회색으로</text>
+  <g transform="translate(24 270) scale(2)"><use xlink:href="#ex" fill="#FFD700"/></g>
+  <text class="state" x="68" y="293">WaitingForApproval</text>
+  <text class="desc" x="330" y="293"><tspan fill="#FFFFFF">실행 승인 대기</tspan> · 기호 표시 켰을 때</text>
 
-  <g transform="translate(24 314) scale(2)"><use xlink:href="#dot" fill="#708090"/></g>
-  <text class="state" x="68" y="337">Idle · Stopped</text>
-  <text class="desc" x="330" y="337"><tspan fill="#FFFFFF">쉬는 중</tspan> · 대기 또는 종료</text>
+  <g transform="translate(24 314) scale(2)"><use xlink:href="#check" stroke="#32CD32"/></g>
+  <text class="state" x="68" y="337">Completed</text>
+  <text class="desc" x="330" y="337"><tspan fill="#FFFFFF">방금 끝남</tspan> · 열거나 5분 뒤 회색으로</text>
 
-  <g transform="translate(24 358) scale(2)"><use xlink:href="#dot" fill="#FF4500"/></g>
-  <text class="state" x="68" y="381">Error</text>
-  <text class="desc" x="330" y="381"><tspan fill="#FFFFFF">오류</tspan> · 세션을 열어 확인</text>
+  <g transform="translate(24 358) scale(2)"><use xlink:href="#dot" fill="#708090"/></g>
+  <text class="state" x="68" y="381">Idle · Stopped</text>
+  <text class="desc" x="330" y="381"><tspan fill="#FFFFFF">쉬는 중</tspan> · 대기 또는 종료</text>
 
-  <g transform="translate(24 402) scale(2)"><use xlink:href="#dot" fill="#9370DB"/></g>
-  <text class="state" x="68" y="425">Unknown</text>
-  <text class="desc" x="330" y="425"><tspan fill="#FFFFFF">알 수 없음</tspan> · 상태를 아직 못 읽음</text>
+  <g transform="translate(24 402) scale(2)"><use xlink:href="#dot" fill="#FF4500"/></g>
+  <text class="state" x="68" y="425">Error</text>
+  <text class="desc" x="330" y="425"><tspan fill="#FFFFFF">오류</tspan> · 세션을 열어 확인</text>
+
+  <g transform="translate(24 446) scale(2)"><use xlink:href="#dot" fill="#9370DB"/></g>
+  <text class="state" x="68" y="469">Unknown</text>
+  <text class="desc" x="330" y="469"><tspan fill="#FFFFFF">알 수 없음</tspan> · 상태를 아직 못 읽음</text>
 </svg>

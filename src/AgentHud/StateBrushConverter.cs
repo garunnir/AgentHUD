@@ -10,6 +10,7 @@ public sealed class StateBrushConverter : IValueConverter
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => value is AgentState state ? state switch
     {
         AgentState.Working or AgentState.Thinking => Brushes.DeepSkyBlue,
+        AgentState.Monitoring => Brushes.LightSeaGreen,
         AgentState.WaitingForInput or AgentState.WaitingForApproval => Brushes.Gold,
         AgentState.Error => Brushes.OrangeRed,
         AgentState.RateLimited => Brushes.HotPink,

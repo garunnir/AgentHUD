@@ -20,12 +20,12 @@ There is nothing to register for session monitoring. Start Agent HUD and leave i
 
 Click the `–` button in the header, or double-click the header, to shrink the HUD to a small bar. Hover a dot to see its project and status, drag the bar to move it, and double-click it to restore the full panel.
 
-![Every state shown in minimized mode: blue dot (working, pulsing), yellow dot or ?/! (waiting for input/approval), green check (just finished), gray dot (idle), orange-red dot (error), purple dot (unknown)](docs/images/hud-mini-states.svg)
+![Every state shown in minimized mode: blue dot (working, pulsing), teal dot (monitoring background or scheduled work, steady), yellow dot or ?/! (waiting for input/approval), green check (just finished), gray dot (idle), orange-red dot (error), purple dot (unknown)](docs/images/hud-mini-states.svg)
 
 ## Features
 
 - Automatically finds Claude Code, Codex, and supported OpenCode sessions and groups them by project
-- Shows working, thinking, waiting for input or approval, completed, stopped, error, and usage-limit states
+- Shows working, thinking, monitoring, waiting for input or approval, completed, stopped, error, and usage-limit states
 - Borderless, always-on-top HUD with saved position and a compact minimized mode
 - Double-click a session to bring its project forward in VS Code and open its conversation when supported
 - Appears on every Windows virtual desktop
@@ -75,6 +75,7 @@ If VS Code was closed, the extension may not be ready for the first open request
 | Display | Meaning |
 | --- | --- |
 | Pulsing blue | Starting, working, or thinking |
+| Solid teal | Monitoring — turn ended, waiting on a background task, subagent, Monitor, or scheduled wakeup |
 | Yellow | Waiting for your answer or approval |
 | Green check | Finished and not yet viewed |
 | Gray | Idle or stopped |

@@ -12,11 +12,14 @@ namespace AgentHud.Discovery;
 //   - VS Code 확장: ~/.gemini/antigravity/   (workspace_uris가 file:///z%3A/... 형태, 대화 URI 지원)
 //   - CLI:         ~/.gemini/antigravity-cli/
 // 두 루트 모두 conversation_summaries.db의 conversation_summaries 한 행이 대화 하나.
-// status는 CASCADE_RUN_STATUS_{IDLE,RUNNING,BUSY,CANCELING}, not_fully_idle은 서브에이전트가 아직 도는 중,
+// status는 CASCADE_RUN_STATUS_{IDLE,RUNNING,BUSY,CANCELING,WAITING_FOR_USER,WAITING_FOR_APPROVAL},
+// not_fully_idle은 서브에이전트·백그라운드 작업이 아직 도는 중(Monitoring),
 // parent_conversation_id가 있으면 서브에이전트(목록에서는 숨김).
 // 요약 행은 실행 중에는 늦게(headless `agy -p`는 끝난 뒤에야) 쓰이므로, 대화 DB(conversations/<id>.db)가 열려
 // 있다는 표시인 -wal 파일로 실행 중인 대화를 보충한다. VS Code 확장 등이 열어 둔 대화는 presence/<id>.lock에
-// OS 파일 잠금을 쥐고 있으므로 Idle이어도 활성(IsActive)으로 표시한다. 승인 대기는 기록되지 않는다.
+// OS 파일 잠금을 쥐고 있으므로 Idle이어도 활성(IsActive)으로 표시한다.
+// `ask_question` 대기는 요약 status가 RUNNING 그대로이므로 brain/<id>/.system_generated/logs/transcript.jsonl의
+// 미완료 ask_question 호출로 WaitingForInput(노란색)을 잡는다(2026-12-01 Windows 빌드에서 확인).
 public sealed class AntigravityProvider : IAgentProvider
 {
     private const string Prefix = "antigravity:";
@@ -27,6 +30,8 @@ public sealed class AntigravityProvider : IAgentProvider
     private readonly Func<bool> _agyRunning;
     // 실행 중 대화의 워크스페이스·제목은 바뀌지 않으므로 한 번만 읽는다
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Project, string? Title, bool Subagent)> _liveInfo = new(StringComparer.OrdinalIgnoreCase);
+    // transcript.jsonl별 미완료 ask_question 캐시(크기·수정시각이 같으면 재파싱 생략)
+    private readonly Dictionary<string, (long Length, DateTime Modified, bool Pending)> _transcriptQuestions = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan CompletedWindow = TimeSpan.FromMinutes(2);
     public AgentType AgentType => AgentType.Antigravity;
     public IEnumerable<string> WatchRoots { get; }
@@ -50,13 +55,15 @@ public sealed class AntigravityProvider : IAgentProvider
         bool Running() => running ??= _agyRunning();
         var byId = new Dictionary<string, AgentSession>(StringComparer.OrdinalIgnoreCase);
         var liveKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenTranscripts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (root, isVsCode) in _roots)
-            await DiscoverRootAsync(root, isVsCode, now, Running, byId, liveKeys, cancellationToken);
+            await DiscoverRootAsync(root, isVsCode, now, Running, byId, liveKeys, seenTranscripts, cancellationToken);
         foreach (var stale in _liveInfo.Keys.Where(k => !liveKeys.Contains(k)).ToArray()) _liveInfo.TryRemove(stale, out _);
+        foreach (var stale in _transcriptQuestions.Keys.Where(k => !seenTranscripts.Contains(k)).ToArray()) _transcriptQuestions.Remove(stale);
         return byId.Values.ToArray();
     }
 
-    private async Task DiscoverRootAsync(string root, bool isVsCode, DateTime now, Func<bool> running, Dictionary<string, AgentSession> byId, HashSet<string> liveKeys, CancellationToken cancellationToken)
+    private async Task DiscoverRootAsync(string root, bool isVsCode, DateTime now, Func<bool> running, Dictionary<string, AgentSession> byId, HashSet<string> liveKeys, HashSet<string> seenTranscripts, CancellationToken cancellationToken)
     {
         var database = Path.Combine(root, "conversation_summaries.db");
         var conversations = Path.Combine(root, "conversations");
@@ -86,13 +93,32 @@ public sealed class AntigravityProvider : IAgentProvider
                     if (reader.GetString(6).Length > 0) continue;
                     if (ProjectPath(reader.GetString(4)) is not { } project) continue;
                     var killed = reader.GetInt64(8) != 0;
-                    var busy = !killed && (walAfter || reader.GetString(5) is "CASCADE_RUN_STATUS_RUNNING" or "CASCADE_RUN_STATUS_BUSY" or "CASCADE_RUN_STATUS_CANCELING" || reader.GetInt64(7) != 0);
-                    // 프로세스가 죽으면 RUNNING이 그대로 남으므로 agy가 하나라도 떠 있을 때만 작업 중으로 본다
-                    if (busy) busy = running();
+                    var rawStatus = reader.GetString(5);
+                    var waitingApproval = !killed && rawStatus == "CASCADE_RUN_STATUS_WAITING_FOR_APPROVAL";
+                    var waitingInput = !killed && rawStatus is "CASCADE_RUN_STATUS_WAITING_FOR_USER" or "CASCADE_RUN_STATUS_WAITING";
+                    var working = !killed && !waitingApproval && !waitingInput
+                        && (walAfter || rawStatus is "CASCADE_RUN_STATUS_RUNNING" or "CASCADE_RUN_STATUS_BUSY" or "CASCADE_RUN_STATUS_CANCELING");
+                    var monitoring = !killed && !waitingApproval && !waitingInput && !working && reader.GetInt64(7) != 0;
+                    // 프로세스가 죽으면 RUNNING/not_fully_idle/대기 상태가 그대로 남으므로 agy가 하나라도 떠 있을 때만 진행 중으로 본다
+                    var activeRun = (waitingApproval || waitingInput || working || monitoring) && running();
+                    if (!activeRun) waitingApproval = waitingInput = working = monitoring = false;
+                    var open = !killed && (activeRun || (running() && IsPresenceLocked(root, id)));
+                    var questionAt = DateTime.MinValue;
+                    if (open && !waitingApproval && !waitingInput && HasPendingQuestion(root, id, out questionAt, seenTranscripts))
+                    {
+                        waitingInput = true;
+                        working = monitoring = false;
+                    }
                     // 방금 끝난 대화만 Completed(초록 체크). 오래전에 끝난 대화는 HUD 시작 시 한꺼번에 완료로 뜨지 않게 Idle
-                    var state = killed ? AgentState.Stopped : busy ? AgentState.Working
+                    var state = killed ? AgentState.Stopped
+                        : waitingApproval ? AgentState.WaitingForApproval
+                        : waitingInput ? AgentState.WaitingForInput
+                        : working ? AgentState.Working
+                        : monitoring ? AgentState.Monitoring
                         : now - updated < CompletedWindow ? AgentState.Completed : AgentState.Idle;
-                    var open = !killed && (busy || (running() && IsPresenceLocked(root, id)));
+                    var lastActivity = updated;
+                    if ((working || waitingInput || waitingApproval) && walAt > lastActivity) lastActivity = walAt;
+                    if (waitingInput && questionAt > lastActivity) lastActivity = questionAt;
                     var title = reader.GetString(1);
                     if (string.IsNullOrWhiteSpace(title)) title = FirstLine(reader.GetString(2));
                     Merge(byId, new AgentSession
@@ -100,7 +126,7 @@ public sealed class AntigravityProvider : IAgentProvider
                         Id = Prefix + id, AgentType = AgentType, State = state,
                         ProjectPath = GitRoot.Find(project) ?? project, WorktreePath = project,
                         SessionTitle = title, StartedAt = ParseTime(reader.GetValue(9)) is { Year: > 1 } input ? input : updated,
-                        LastActivityAt = busy && walAt > updated ? walAt : updated, IsActive = open,
+                        LastActivityAt = lastActivity, IsActive = open,
                         SupportsConversationUri = isVsCode
                     });
                 }
@@ -121,11 +147,13 @@ public sealed class AntigravityProvider : IAgentProvider
                 _liveInfo[key] = info = (project, ReadFirstRequest(root, id), false);
             }
             if (info.Subagent) continue;
+            var pendingQuestion = HasPendingQuestion(root, id, out var liveQuestionAt, seenTranscripts);
             Merge(byId, new AgentSession
             {
-                Id = Prefix + id, AgentType = AgentType, State = AgentState.Working,
+                Id = Prefix + id, AgentType = AgentType, State = pendingQuestion ? AgentState.WaitingForInput : AgentState.Working,
                 ProjectPath = GitRoot.Find(info.Project) ?? info.Project, WorktreePath = info.Project,
-                SessionTitle = info.Title, StartedAt = File.GetCreationTimeUtc(Path.Combine(conversations, id + ".db-wal")), LastActivityAt = walAt, IsActive = true,
+                SessionTitle = info.Title, StartedAt = File.GetCreationTimeUtc(Path.Combine(conversations, id + ".db-wal")),
+                LastActivityAt = pendingQuestion && liveQuestionAt > walAt ? liveQuestionAt : walAt, IsActive = true,
                 SupportsConversationUri = isVsCode
             });
         }
@@ -134,10 +162,94 @@ public sealed class AntigravityProvider : IAgentProvider
     private static void Merge(Dictionary<string, AgentSession> byId, AgentSession candidate)
     {
         if (!byId.TryGetValue(candidate.Id, out var existing)) { byId[candidate.Id] = candidate; return; }
-        var cRank = (candidate.State == AgentState.Working ? 2 : candidate.IsActive ? 1 : 0, candidate.LastActivityAt);
-        var eRank = (existing.State == AgentState.Working ? 2 : existing.IsActive ? 1 : 0, existing.LastActivityAt);
-        if (cRank.CompareTo(eRank) > 0) byId[candidate.Id] = candidate;
+        static int Rank(AgentSession s) => s.State switch
+        {
+            AgentState.WaitingForApproval => 5,
+            AgentState.WaitingForInput => 4,
+            AgentState.Working => 3,
+            AgentState.Monitoring => 2,
+            _ => s.IsActive ? 1 : 0
+        };
+        if ((Rank(candidate), candidate.LastActivityAt).CompareTo((Rank(existing), existing.LastActivityAt)) > 0) byId[candidate.Id] = candidate;
     }
+
+    // brain/<id>/.system_generated/logs/transcript.jsonl에 아직 결과가 기록되지 않은 ask_question이 있으면 입력 대기
+    private bool HasPendingQuestion(string root, string id, out DateTime updatedAt, HashSet<string> seenTranscripts)
+    {
+        updatedAt = DateTime.MinValue;
+        var path = Path.Combine(root, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return false;
+            seenTranscripts.Add(path);
+            updatedAt = info.LastWriteTimeUtc;
+            if (_transcriptQuestions.TryGetValue(path, out var cached) && cached.Length == info.Length && cached.Modified == info.LastWriteTimeUtc)
+                return cached.Pending;
+            var pending = ReadPendingQuestion(path);
+            _transcriptQuestions[path] = (info.Length, info.LastWriteTimeUtc, pending);
+            return pending;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private static bool ReadPendingQuestion(string path)
+    {
+        var pendingSteps = new HashSet<int>();
+        var pendingUnindexed = 0;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            if (pendingSteps.Count == 0 && pendingUnindexed == 0 && !line.Contains("\"ask_question\"", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                var type = GetString(root, "type");
+                if (type == "PLANNER_RESPONSE")
+                {
+                    pendingSteps.Clear();
+                    pendingUnindexed = 0;
+                    if (!root.TryGetProperty("tool_calls", out var calls) || calls.ValueKind != JsonValueKind.Array) continue;
+                    var baseIndex = 0;
+                    var hasIndex = root.TryGetProperty("step_index", out var stepProp) && stepProp.TryGetInt32(out baseIndex);
+                    var hasAsk = false;
+                    var index = 0;
+                    foreach (var call in calls.EnumerateArray())
+                    {
+                        if (GetString(call, "name") == "ask_question")
+                        {
+                            hasAsk = true;
+                            if (hasIndex) pendingSteps.Add(baseIndex + 1 + index);
+                        }
+                        index++;
+                    }
+                    if (!hasIndex && hasAsk) pendingUnindexed = index;
+                }
+                else if (type is "USER_INPUT" or "SYSTEM_MESSAGE")
+                {
+                    pendingSteps.Clear();
+                    pendingUnindexed = 0;
+                }
+                else if (type == "GENERIC")
+                {
+                    var status = GetString(root, "status");
+                    if (status is "RUNNING" or "PENDING" or "WAITING" or "WAITING_FOR_USER") continue;
+                    if (root.TryGetProperty("step_index", out var stepProp) && stepProp.TryGetInt32(out var step) && pendingSteps.Remove(step))
+                        continue;
+                    if (pendingUnindexed > 0) pendingUnindexed--;
+                }
+            }
+            catch (JsonException) { }
+        }
+        return pendingSteps.Count > 0 || pendingUnindexed > 0;
+    }
+
+    private static string? GetString(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     // VS Code 확장(agy --hub) 등이 열어 둔 대화는 presence/<id>.lock 핸들을 쥐고 있어 FileShare.None 열기가 공유 위반으로 실패한다
     private static bool IsPresenceLocked(string root, string id)

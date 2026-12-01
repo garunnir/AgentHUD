@@ -12,7 +12,7 @@ public sealed class TurnTimer(TimeProvider? time = null)
     // record=false면 새 턴을 기록하지 않는다(앱 시작 직후처럼 실제 시작 시각을 모를 때). 완료로 바뀐 순간에만 값이 있다
     public TimeSpan? Observe(string id, AgentState state, bool record = true)
     {
-        if (state is AgentState.Starting or AgentState.Working or AgentState.Thinking or AgentState.WaitingForInput or AgentState.WaitingForApproval)
+        if (state is AgentState.Starting or AgentState.Working or AgentState.Thinking or AgentState.Monitoring or AgentState.WaitingForInput or AgentState.WaitingForApproval)
         {
             if (record) _since.TryAdd(id, _time.GetUtcNow());
             return null;

@@ -51,8 +51,12 @@ public sealed class ClaudeCodeProvider : IAgentProvider
                         state = AgentState.WaitingForInput;
                     var wakeupAt = alive ? transcript.WakeupAt : null;
                     var hasBackground = alive && transcript.BackgroundSince > DateTime.UtcNow - BackgroundWindow;
-                    // Status can read idle while work is still coming (open turn, background task, scheduled wakeup); that is progress, not a completion.
-                    if (state == AgentState.Idle && (transcript.MidTurn || hasBackground || wakeupAt > DateTime.UtcNow)) state = AgentState.Working;
+                    // 열린 턴은 계속 작업 중(Working), 턴이 끝난 뒤 백그라운드 작업·Monitor·예약 재개를 기다리는 동안은 Monitoring
+                    if (state == AgentState.Idle)
+                    {
+                        if (transcript.MidTurn) state = AgentState.Working;
+                        else if (hasBackground || wakeupAt > DateTime.UtcNow) state = AgentState.Monitoring;
+                    }
                     if (alive && transcript.RateLimitResetAt > DateTime.UtcNow && state is not (AgentState.Stopped or AgentState.WaitingForInput or AgentState.WaitingForApproval))
                         state = AgentState.RateLimited;
                     var startedAt = ParseDate(data.StartedAt) ?? File.GetCreationTimeUtc(file);
@@ -92,10 +96,11 @@ public sealed class ClaudeCodeProvider : IAgentProvider
                 AgentState.WaitingForApproval => 0,
                 AgentState.WaitingForInput => 1,
                 AgentState.Working or AgentState.Thinking => 2,
-                AgentState.RateLimited => 3,
-                AgentState.Error => 4,
-                AgentState.Starting => 5,
-                _ => 6
+                AgentState.Monitoring => 3,
+                AgentState.RateLimited => 4,
+                AgentState.Error => 5,
+                AgentState.Starting => 6,
+                _ => 7
             }).ThenByDescending(x => x.LastActivityAt).ThenByDescending(x => x.StartedAt).First();
             result.Add(representative with
             {

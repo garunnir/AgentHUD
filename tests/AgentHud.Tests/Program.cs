@@ -222,14 +222,14 @@ try
         + Stamped("assistant", "end_turn", new { type = "text", text = "waiting" }, DateTime.UtcNow));
     var wakeFound = (await provider.DiscoverAsync(CancellationToken.None)).Single();
     Assert(wakeFound.WakeupAt > DateTime.UtcNow.AddMinutes(1), "ScheduleWakeup delay is read from the transcript");
-    Assert(wakeFound.State == AgentState.Working, "idle before a scheduled wakeup is shown as Working");
+    Assert(wakeFound.State == AgentState.Monitoring, "idle before a scheduled wakeup is shown as Monitoring");
     await File.AppendAllTextAsync(wakeTranscript, System.Text.Json.JsonSerializer.Serialize(new {
         type = "user", sessionId = wakeId, message = new { content = "wake up" } }) + "\n");
     Assert((await provider.DiscoverAsync(CancellationToken.None)).Single().WakeupAt is null, "wakeup prompt ends the scheduled wait");
     var bgId = Guid.NewGuid().ToString();
     var bgTranscript = Path.Combine(projectLogs, bgId + ".jsonl");
-    string BgLine(string type, object content, bool sidechain = false) => System.Text.Json.JsonSerializer.Serialize(new {
-        type, sessionId = bgId, isSidechain = sidechain, timestamp = DateTime.UtcNow.ToString("O"), message = new { content } }) + "\n";
+    string BgLine(string type, object content, bool sidechain = false, string? stopReason = null) => System.Text.Json.JsonSerializer.Serialize(new {
+        type, sessionId = bgId, isSidechain = sidechain, timestamp = DateTime.UtcNow.ToString("O"), message = new { stop_reason = stopReason, content } }) + "\n";
     await File.WriteAllTextAsync(metadataPath, System.Text.Json.JsonSerializer.Serialize(new {
         pid = Environment.ProcessId, sessionId = bgId, status = "idle" }));
     await File.WriteAllTextAsync(bgTranscript,
@@ -240,7 +240,10 @@ try
         + BgLine("user", new[] { new { type = "tool_result", tool_use_id = "b1", content = "Command running in background with ID: bash1. Output is being written to: x" } })
         + BgLine("user", new[] { new { type = "tool_result", tool_use_id = "b2", content = new[] { new { type = "text", text = "Async agent launched successfully.\nagentId: agent1 (internal)" } } } }));
     var bgFound = (await provider.DiscoverAsync(CancellationToken.None)).Single();
-    Assert(bgFound.HasBackgroundTasks && bgFound.State == AgentState.Working, "background Bash and Agent launches are tracked and shown as Working");
+    Assert(bgFound.HasBackgroundTasks && bgFound.State == AgentState.Working, "background launch mid-turn stays Working until end_turn");
+    await File.AppendAllTextAsync(bgTranscript, BgLine("assistant", new[] { new { type = "text", text = "Waiting for background tasks." } }, stopReason: "end_turn"));
+    bgFound = (await provider.DiscoverAsync(CancellationToken.None)).Single();
+    Assert(bgFound.HasBackgroundTasks && bgFound.State == AgentState.Monitoring, "idle after end_turn with background Bash/Agent is shown as Monitoring");
     await File.AppendAllTextAsync(bgTranscript, BgLine("user", "<task-notification>\n<task-id>bash1</task-id>\n<status>completed</status>\n</task-notification>"));
     Assert((await provider.DiscoverAsync(CancellationToken.None)).Single().HasBackgroundTasks, "one finished task leaves the other pending");
     await File.AppendAllTextAsync(bgTranscript, BgLine("user", "<task-notification>\n<task-id>agent1</task-id>\n<status>completed</status>\n</task-notification>"));
@@ -263,14 +266,19 @@ try
     await File.AppendAllTextAsync(bgTranscript,
         BgLine("assistant", new[] { new { type = "tool_use", id = "m1", name = "Monitor", input = new { command = "watch", description = "delegated work" } } })
         + BgLine("user", new[] { new { type = "tool_result", tool_use_id = "m1", content = "Monitor started (task monitor1, expires in 5m unless the source ends first)." } })
-        + BgLine("assistant", new[] { new { type = "text", text = "Waiting for the delegated task." } }));
+        + BgLine("assistant", new[] { new { type = "text", text = "Waiting for the delegated task." } }, stopReason: "end_turn"));
     var monitorWaiting = (await provider.DiscoverAsync(CancellationToken.None)).Single();
-    Assert(monitorWaiting.HasBackgroundTasks && monitorWaiting.State == AgentState.Working,
-        "idle while Monitor waits for delegated work is shown as Working");
+    Assert(monitorWaiting.HasBackgroundTasks && monitorWaiting.State == AgentState.Monitoring,
+        "idle while Monitor waits for delegated work is shown as Monitoring");
     await File.AppendAllTextAsync(bgTranscript, BgLine("user", "<task-notification>\n<task-id>monitor1</task-id>\n<status>completed</status>\n</task-notification>"));
     Assert(!(await provider.DiscoverAsync(CancellationToken.None)).Single().HasBackgroundTasks,
         "Monitor task notification clears the delegated wait");
     var bgRegistry = new AgentSessionRegistry(new TestTimeProvider());
+    bgRegistry.Replace([a]);
+    bgRegistry.Replace([a with { State = AgentState.Monitoring, HasBackgroundTasks = true }]);
+    Assert(!bgRegistry.FindSession(a.Id)!.HasUnreadCompletion, "Working -> Monitoring is not a completion");
+    bgRegistry.Replace([a with { State = AgentState.Idle }]);
+    Assert(bgRegistry.FindSession(a.Id)!.HasUnreadCompletion, "Monitoring -> Idle triggers completion");
     bgRegistry.Replace([a]);
     bgRegistry.Replace([a with { State = AgentState.Idle, HasBackgroundTasks = true }]);
     Assert(!bgRegistry.FindSession(a.Id)!.HasUnreadCompletion, "idle with background tasks running is not a completion");
@@ -910,7 +918,7 @@ try
     var agyRun = agySessions["run"];
     Assert(agyRun.AgentType == AgentType.Antigravity && agyRun.State == AgentState.Working && agyRun.WorktreePath == @"C:\work\문서"
         && agyRun.SessionTitle == "Make a texture" && agyRun.StartedAt == new DateTime(2026, 11, 30, 13, 58, 0, DateTimeKind.Utc), "Antigravity maps running status, decoded workspace and preview title");
-    Assert(agySessions["done"].State == AgentState.Working && agySessions["done"].SessionTitle == "Apple icon", "Antigravity not_fully_idle (subagent running) stays working");
+    Assert(agySessions["done"].State == AgentState.Monitoring && agySessions["done"].IsActive && agySessions["done"].SessionTitle == "Apple icon", "Antigravity not_fully_idle (subagent running) shows as Monitoring");
     Assert(agySessions["fresh"].State == AgentState.Completed && agySessions["earlier"].State == AgentState.Idle, "Antigravity marks only recently finished conversations completed");
     Assert(agySessions["dead"].State == AgentState.Stopped, "Antigravity killed conversation is stopped");
     // headless `agy -p`: 요약 행이 아직 없는 대화는 열린 대화 DB(-wal)로 찾는다
@@ -984,13 +992,54 @@ try
         Assert(merged["fresh"].ConversationUri is null && merged["fresh"].OpenHint == Loc.T("Session.OpenVsCodeProject"), "Antigravity CLI-only session opens project folder only");
         Assert(merged["earlier"].ConversationUri == "vscode://google.google-antigravity/open-conversation?cascadeId=earlier", "Duplicate conversation prefers VS Code root on tie");
         Assert(merged["run"].State == AgentState.Working && merged["run"].SessionTitle == "Make a texture", "Duplicate conversation prefers active/working copy over stale migrated copy");
+        // ask_question 대기(에스크 모드): 요약이 RUNNING/IDLE이어도 미완료 ask_question이면 WaitingForInput(노란색)
+        var runTranscriptDir = Path.Combine(agyRoot, "brain", "run", ".system_generated", "logs");
+        Directory.CreateDirectory(runTranscriptDir);
+        var runTranscript = Path.Combine(runTranscriptDir, "transcript.jsonl");
+        File.WriteAllText(runTranscript,
+            """{"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"update_focus","args":{}},{"name":"ask_question","args":{"questions":"[]"}}]}""" + "\n"
+            + """{"step_index":11,"type":"GENERIC","status":"DONE","content":"OK"}""" + "\n");
+        var askRunning = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+        Assert(askRunning["run"].State == AgentState.WaitingForInput, "Antigravity pending ask_question overrides RUNNING as WaitingForInput");
+        // 답변이 도착하면(step_index 12 GENERIC DONE) 다시 Working; 이후 GENERIC 본문에 "ask_question" 문자열이 나와도 오탐 없음
+        File.AppendAllText(runTranscript,
+            """{"step_index":12,"type":"GENERIC","status":"DONE","content":"A1: option1"}""" + "\n"
+            + """{"step_index":13,"type":"GENERIC","status":"DONE","content":"read_file containing \"ask_question\""}""" + "\n");
+        var askAnswered = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+        Assert(askAnswered["run"].State == AgentState.Working, "Antigravity answered ask_question restores Working and ignores quoted ask_question text");
+        // 요약이 IDLE이어도 presence lock으로 열려 있고 미완료 ask_question이 있으면 WaitingForInput
+        var vscTranscriptDir = Path.Combine(vscRoot, "brain", "vsc", ".system_generated", "logs");
+        Directory.CreateDirectory(vscTranscriptDir);
+        File.WriteAllText(Path.Combine(vscTranscriptDir, "transcript.jsonl"),
+            """{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{}}]}""" + "\n");
+        Assert((await agyProvider.DiscoverAsync(CancellationToken.None)).Single(x => x.Id == "antigravity:vsc").State == AgentState.WaitingForInput,
+            "Antigravity presence-locked session with pending ask_question shows WaitingForInput");
+        // 요약 행이 아직 없는 -wal 실행 중에도 ask_question 대기 감지
+        File.AppendAllText(Path.Combine(liveTranscript, "transcript.jsonl"),
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{}}]}""" + "\n");
+        Assert((await agyProvider.DiscoverAsync(CancellationToken.None)).Single(x => x.Id == "antigravity:live").State == AgentState.WaitingForInput,
+            "Antigravity live WAL session with pending ask_question shows WaitingForInput");
         agyAlive = false;
         var lockedNoAgy = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
-        Assert(!lockedNoAgy["vsc"].IsActive, "Antigravity presence lock without an agy process is not active");
+        Assert(!lockedNoAgy["vsc"].IsActive && lockedNoAgy["vsc"].State == AgentState.Idle, "Antigravity presence lock and pending ask_question without an agy process are not active");
         agyAlive = true;
+    }
+    using (var vdb = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        { DataSource = Path.Combine(vscRoot, "conversation_summaries.db"), Pooling = false }.ToString()))
+    {
+        await vdb.OpenAsync();
+        using var cmd = vdb.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, not_fully_idle, killed, last_user_input_time) VALUES
+              ('wait-user', 'Ask status', '', 2, '2026-11-30 13:59:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_WAITING_FOR_USER', '', 0, 0, '2026-11-30 13:58:00+00:00'),
+              ('wait-approve', 'Approval status', '', 2, '2026-11-30 13:59:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_WAITING_FOR_APPROVAL', '', 0, 0, '2026-11-30 13:58:00+00:00');
+            """;
+        await cmd.ExecuteNonQueryAsync();
     }
     var unlocked = (await agyProvider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
     Assert(!unlocked["vsc"].IsActive, "Antigravity VS Code session becomes inactive once presence lock is released");
+    Assert(unlocked["wait-user"].State == AgentState.WaitingForInput && unlocked["wait-user"].IsActive, "Antigravity WAITING_FOR_USER status maps to WaitingForInput");
+    Assert(unlocked["wait-approve"].State == AgentState.WaitingForApproval && unlocked["wait-approve"].IsActive, "Antigravity WAITING_FOR_APPROVAL status maps to WaitingForApproval");
     Assert(agyProvider.WatchRoots.Contains(vscRoot) && agyProvider.WatchRoots.Contains(agyRoot), "Antigravity watches both VS Code and CLI data roots");
 }
 finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
@@ -1283,6 +1332,11 @@ Assert(turns.Observe("b", AgentState.Completed) is null, "turn already running a
 turns.Observe("c", AgentState.Working); turns.Observe("c", AgentState.RateLimited); turns.Observe("c", AgentState.Working);
 turnClock.Now += TimeSpan.FromMinutes(1);
 Assert(turns.Observe("c", AgentState.Completed) == TimeSpan.FromMinutes(1), "rest state restarts the turn timer");
+turns.Observe("d", AgentState.Working);
+turnClock.Now += TimeSpan.FromMinutes(2); turns.Observe("d", AgentState.Monitoring);
+turnClock.Now += TimeSpan.FromMinutes(4); turns.Observe("d", AgentState.Working);
+turnClock.Now += TimeSpan.FromMinutes(1);
+Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "turn timer spans Monitoring waits");
 Console.WriteLine("All checks passed.");
 static void Assert(bool condition, string name) { if (!condition) throw new Exception($"Assertion failed: {name}"); }
 

@@ -105,7 +105,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (!_remote.TryBegin()) return;
         var result = await _remote.LaunchAsync(_registry.GetAllAgents(), reason);
-        SleepInhibitor.Set(_remote.IsRunning || _registry.GetAllAgents().Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking));
+        SleepInhibitor.Set(_remote.IsRunning || _registry.GetAllAgents().Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking or AgentState.Monitoring));
         if (!NotificationsEnabled) return;
         var body = result.Outcome switch
         {
@@ -397,7 +397,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var all = _registry.GetAllAgents();
         _resumer.Check(all);
         // 띄운 Remote Control이 원격 입력을 기다리는 동안 다시 잠들지 않게 함
-        SleepInhibitor.Set(_remote.IsRunning || all.Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking));
+        SleepInhibitor.Set(_remote.IsRunning || all.Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking or AgentState.Monitoring));
         PlayStateSounds(all);
         // 숨긴 세션은 초기화 전까지 숨기되, 새로 대기·완료 상태가 되면 다시 표시
         foreach (var (id, seen) in _dismissed.ToArray())
