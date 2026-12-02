@@ -88,9 +88,7 @@ public sealed class AntigravityUsageCli : IDisposable
         {
             _lastFetch = DateTime.UtcNow;
             Directory.CreateDirectory(_workDir);
-            var info = new ProcessStartInfo(agy) { WorkingDirectory = _workDir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var arg in new[] { "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--log-file", _logPath }) info.ArgumentList.Add(arg);
-            using var process = Process.Start(info);
+            using var process = Process.Start(AntigravityUsage.CreateStartInfo(agy, _workDir, _logPath));
             if (process is null) return;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(45));

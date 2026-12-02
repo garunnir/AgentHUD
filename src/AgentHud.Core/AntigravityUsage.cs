@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using AgentHud.Models;
@@ -13,6 +14,20 @@ public sealed record AntigravityUsage(IReadOnlyList<AntigravityUsage.Group> Grou
     {
         // 리셋 시각이 있으면 이 창을 소비 중인 그룹
         public bool InUse => FiveHour?.ResetsAt < DateTime.MaxValue || Week?.ResetsAt < DateTime.MaxValue;
+    }
+
+    // agy 자동 업데이터(--bg-updater)는 15분마다 콘솔 없는 분리 프로세스로 떠서 `agy --version`을 실행할 때
+    // 새 콘솔 창(conhost/WindowsTerminal)을 띄운다(agy 1.5.22 Windows에서 확인, "true"만 인식).
+    public static ProcessStartInfo CreateStartInfo(string executable, string workDir, string logPath)
+    {
+        var info = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = workDir, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            Environment = { ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true" }
+        };
+        foreach (var arg in new[] { "-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--log-file", logPath }) info.ArgumentList.Add(arg);
+        return info;
     }
 
     public static AntigravityUsage Parse(string json, DateTime fetchedAt)

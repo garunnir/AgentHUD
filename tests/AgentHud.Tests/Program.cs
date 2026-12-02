@@ -1060,6 +1060,10 @@ finally { if (Directory.Exists(agyHome)) Directory.Delete(agyHome, true); }
         catch (Exception e) when (e is FormatException or System.Text.Json.JsonException) { rejected = true; }
         Assert(rejected, "Antigravity rejects output without usage buckets");
     }
+    var usageStart = AgentHud.AntigravityUsage.CreateStartInfo(@"C:\bin\agy.exe", @"C:\work", @"C:\work\agy-usage.log");
+    Assert(!usageStart.UseShellExecute && usageStart.CreateNoWindow && usageStart.RedirectStandardOutput && usageStart.RedirectStandardError, "Antigravity usage runs headless with redirected output");
+    Assert(usageStart.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true", "Antigravity usage disables agy background auto-updater so it never pops up a console window");
+    Assert(usageStart.ArgumentList.SequenceEqual(["-p", "/usage", "--output-format", "json", "--print-timeout", "30s", "--log-file", @"C:\work\agy-usage.log"]), "Antigravity usage passes expected CLI arguments");
 }
 
 // Antigravity image quota from brain transcript generate_image calls (format verified 2026-11-30 / 2026-12-01).
