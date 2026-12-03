@@ -19,7 +19,25 @@ public sealed class AgentDiscoveryService : IAsyncDisposable
         }
         _loop = Task.Run(() => RunAsync(_stop.Token));
     }
-    private void OnChange(object sender, FileSystemEventArgs args) => _ = RefreshAsync(_stop.Token);
+    // 변경 이벤트는 몰아서 한 번만 스캔(스트리밍 중 jsonl 쓰기마다 전체 스캔하지 않게)
+    public static readonly TimeSpan ChangeDelay = TimeSpan.FromMilliseconds(500);
+    private int _changeScheduled;
+    private void OnChange(object sender, FileSystemEventArgs args)
+    {
+        if (IsIgnoredChange(args.FullPath) || Interlocked.Exchange(ref _changeScheduled, 1) == 1) return;
+        var token = _stop.Token;
+        _ = Task.Run(async () =>
+        {
+            try { await Task.Delay(ChangeDelay, token); }
+            catch (OperationCanceledException) { return; }
+            finally { Volatile.Write(ref _changeScheduled, 0); }
+            try { await RefreshAsync(token); }
+            catch (OperationCanceledException) { }
+        });
+    }
+    // SQLite는 읽기만 해도 -shm을 갱신한다. 그 이벤트로 다시 스캔하면 우리 자신의 DB 읽기가 다음 스캔을 부르는
+    // 루프가 된다(Cursor state.vscdb, Antigravity conversation_summaries.db에서 초당 수십 회 확인). 실제 쓰기는 -wal·본 파일에 남는다.
+    public static bool IsIgnoredChange(string path) => path.EndsWith("-shm", StringComparison.OrdinalIgnoreCase);
     private async Task RunAsync(CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));

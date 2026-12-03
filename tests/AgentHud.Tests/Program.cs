@@ -308,6 +308,26 @@ try
     Assert(combined.FindSession("codex:guardian") is null, "internal guardian is excluded while task subagents remain visible");
     await discovery.RefreshAsync(CancellationToken.None);
     Assert(notifications == 2, "HUD notifications continue after repeated refresh");
+    Assert(AgentDiscoveryService.IsIgnoredChange(@"C:\x\conversation_summaries.db-shm") && AgentDiscoveryService.IsIgnoredChange(@"C:\x\state.vscdb-SHM"), "SQLite -shm touches from our own reads do not trigger rescans");
+    Assert(!AgentDiscoveryService.IsIgnoredChange(@"C:\x\conversations\a.db-wal") && !AgentDiscoveryService.IsIgnoredChange(@"C:\x\opencode.db") && !AgentDiscoveryService.IsIgnoredChange(@"C:\x\s.jsonl"), "real writes (-wal, db, jsonl) still trigger rescans");
+    {
+        var burstRoot = Directory.CreateTempSubdirectory("agenthud-burst-").FullName;
+        var counter = new CountingProvider(burstRoot);
+        await using (var burst = new AgentDiscoveryService([counter], new AgentSessionRegistry()))
+        {
+            burst.Start();
+            await Task.Delay(300);
+            var before = counter.Calls;
+            for (var i = 0; i < 30; i++) await File.WriteAllTextAsync(Path.Combine(burstRoot, "x.db-shm"), i.ToString());
+            await Task.Delay(AgentDiscoveryService.ChangeDelay + TimeSpan.FromMilliseconds(200));
+            Assert(counter.Calls == before, "-shm-only changes do not trigger a rescan");
+            for (var i = 0; i < 30; i++) await File.AppendAllTextAsync(Path.Combine(burstRoot, "s.jsonl"), "{}\n");
+            await Task.Delay(AgentDiscoveryService.ChangeDelay * 2);
+            var scans = counter.Calls - before;
+            Assert(scans is >= 1 and <= 2, $"a burst of watcher events coalesces into one rescan (got {scans})");
+        }
+        Directory.Delete(burstRoot, true);
+    }
     var livePath = Path.Combine(codexRoot, "live.jsonl");
     var old = DateTime.UtcNow.AddHours(-1);
     await File.WriteAllTextAsync(livePath, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"live\"}}\n");
@@ -1353,6 +1373,15 @@ sealed class CaptureHandler : HttpMessageHandler
         Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
         return new HttpResponseMessage(Status);
     }
+}
+
+sealed class CountingProvider(string root) : IAgentProvider
+{
+    private int _calls;
+    public int Calls => Volatile.Read(ref _calls);
+    public AgentType AgentType => AgentType.Codex;
+    public IEnumerable<string> WatchRoots => [root];
+    public Task<IReadOnlyList<AgentSession>> DiscoverAsync(CancellationToken cancellationToken) { Interlocked.Increment(ref _calls); return Task.FromResult<IReadOnlyList<AgentSession>>([]); }
 }
 
 sealed class TestTimeProvider : TimeProvider
