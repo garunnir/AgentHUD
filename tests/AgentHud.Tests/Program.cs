@@ -1361,7 +1361,131 @@ turnClock.Now += TimeSpan.FromMinutes(2); turns.Observe("d", AgentState.Monitori
 turnClock.Now += TimeSpan.FromMinutes(4); turns.Observe("d", AgentState.Working);
 turnClock.Now += TimeSpan.FromMinutes(1);
 Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "turn timer spans Monitoring waits");
+
+// Paseo: 에이전트 스냅샷(AgentSnapshotPayload, 데몬 0.18.2) → HUD 세션
+{
+    var now = new DateTime(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+    System.Text.Json.JsonElement Agent(object extra)
+    {
+        var baseFields = new Dictionary<string, object?> { ["id"] = "a1", ["provider"] = "claude", ["cwd"] = @"Z:\repo\proj", ["title"] = "Fix bug", ["status"] = "idle",
+            ["createdAt"] = "2026-12-03T08:00:00.000Z", ["updatedAt"] = "2026-12-03T08:59:00.000Z", ["pendingPermissions"] = Array.Empty<object>(), ["requiresAttention"] = false };
+        foreach (var prop in System.Text.Json.JsonSerializer.SerializeToElement(extra).EnumerateObject()) baseFields[prop.Name] = prop.Value;
+        return System.Text.Json.JsonSerializer.SerializeToElement(baseFields);
+    }
+    var running = PaseoMapper.ToSession(Agent(new { status = "running" }), now)!;
+    Assert(running is { Id: "paseo:a1", PaseoAgentId: "a1", AgentType: AgentType.ClaudeCode, State: AgentState.Working, IsActive: true, ProjectPath: @"Z:\repo\proj", SessionTitle: "Fix bug" }, "Paseo running agent maps to a working Claude session");
+    Assert(running.ConversationUri is null && running.OpenHint == Loc.T("Session.OpenPaseo"), "Paseo sessions open in Paseo, not a VS Code conversation URI");
+    Assert(running.LastActivityAt == new DateTime(2026, 12, 3, 8, 59, 0, DateTimeKind.Utc), "Paseo updatedAt becomes last activity");
+    Assert(PaseoMapper.ToSession(Agent(new { status = "running", pendingPermissions = new[] { new { id = "p", provider = "claude", name = "AskUserQuestion", kind = "question" } } }), now)!.State == AgentState.WaitingForInput, "Paseo question request = waiting for input");
+    Assert(PaseoMapper.ToSession(Agent(new { status = "running", pendingPermissions = new[] { new { id = "p", provider = "claude", name = "Bash", kind = "tool" } } }), now)!.State == AgentState.WaitingForApproval, "Paseo tool permission = waiting for approval");
+    Assert(PaseoMapper.ToSession(Agent(new { status = "running", pendingPermissions = new[] { new { id = "p", provider = "claude", name = "Bash", kind = "tool" }, new { id = "q", provider = "claude", name = "Ask", kind = "question" } } }), now)!.State == AgentState.WaitingForInput, "a pending question wins over a pending tool permission");
+    Assert(PaseoMapper.ToSession(Agent(new { requiresAttention = true, attentionReason = "finished", attentionTimestamp = "2026-12-03T08:58:00.000Z" }), now)!.State == AgentState.Completed, "recent unread Paseo finish shows as completed");
+    Assert(PaseoMapper.ToSession(Agent(new { requiresAttention = true, attentionReason = "finished", attentionTimestamp = "2026-12-03T07:00:00.000Z" }), now)!.State == AgentState.Idle, "old unread Paseo finish is not re-announced as completed");
+    var idle = PaseoMapper.ToSession(Agent(new { }), now)!;
+    Assert(idle is { State: AgentState.Idle, IsActive: false }, "idle Paseo agent is inactive");
+    Assert(PaseoMapper.ToSession(Agent(new { backgroundWork = new { count = 1, runningCount = 1 } }), now) is { State: AgentState.Monitoring, IsActive: true, HasBackgroundTasks: true }, "idle with running background work = monitoring, not completed");
+    Assert(PaseoMapper.ToSession(Agent(new { status = "error" }), now)!.State == AgentState.Error && PaseoMapper.ToSession(Agent(new { status = "closed" }), now)!.State == AgentState.Stopped, "Paseo error/closed map to error/stopped");
+    var limited = PaseoMapper.ToSession(Agent(new { status = "error", lastError = "Claude AI usage limit reached|1796295600" }), now)!;
+    Assert(limited.State == AgentState.RateLimited, "Paseo usage-limit error maps to rate limited");
+    Assert(PaseoMapper.ToSession(Agent(new { provider = "codex" }), now)!.AgentType == AgentType.Codex && PaseoMapper.ToSession(Agent(new { provider = "antigravity" }), now)!.AgentType == AgentType.Antigravity, "Paseo provider ids map to agent types");
+    Assert(PaseoMapper.ToSession(Agent(new { provider = "goose" }), now) is null, "providers the HUD has no type for are skipped");
+    Assert(PaseoMapper.ToSession(Agent(new { @internal = true }), now) is null && PaseoMapper.ToSession(Agent(new { background = true }), now) is null && PaseoMapper.ToSession(Agent(new { archivedAt = "2026-12-03T08:00:00.000Z" }), now) is null, "internal, background and archived Paseo agents are hidden");
+
+    // usage.list_reports.update의 report (실제 응답에서 계정 정보만 뺀 형태)
+    System.Text.Json.JsonElement Report(string source, object windows) => System.Text.Json.JsonSerializer.SerializeToElement(new { id = source + ":x", sourceId = source, report = new { status = "available", windows } });
+    var claudeLimits = PaseoMapper.ParseUsageReport(Report("claude", new object[] {
+        new { id = "five_hour", label = "Session", shortLabel = "5h", usedPct = 68.0, resetsAt = "2026-12-03T09:50:00.000Z", durationSeconds = 18000 },
+        new { id = "weekly", label = "Weekly", shortLabel = "wk", usedPct = 91.0, resetsAt = "2026-12-06T05:00:00.000Z", durationSeconds = 604800 },
+        new { id = "weekly_model_fable", label = "Weekly · Fable", shortLabel = "wk Fable", usedPct = 2.0, resetsAt = "2026-12-06T05:00:00.121371+00:00", durationSeconds = 604800 } }))!;
+    Assert(claudeLimits.Select(x => x.Label).SequenceEqual(["5h", "week", "Fable"]) && claudeLimits.All(x => x.Agent == AgentType.ClaudeCode && x.Group is null), "Claude usage windows map to 5h / week / Fable rows");
+    Assert(claudeLimits[0].Window == new LimitWindow(68, new DateTime(2026, 12, 3, 9, 50, 0, DateTimeKind.Utc)) && claudeLimits[0].Length == TimeSpan.FromHours(5), "Paseo usedPct/resetsAt become the limit window");
+    var codexLimits = PaseoMapper.ParseUsageReport(Report("codex", new object[] { new { id = "2592000s", label = "30-day", shortLabel = "30d", usedPct = 0.0, resetsAt = "2027-01-02T08:30:19.000Z", durationSeconds = 2592000 } }))!;
+    Assert(codexLimits is [{ Label: "month", Agent: AgentType.Codex }], "Codex 30-day window maps to a month row");
+    var agyLimits = PaseoMapper.ParseUsageReport(Report("antigravity", new object[] {
+        new { id = "gemini-5h", label = "Gemini · 5h", shortLabel = "Gemini 5h", usedPct = 27.5, resetsAt = "2026-12-03T08:34:36.000Z" },
+        new { id = "gemini-weekly", label = "Gemini · Weekly", shortLabel = "Gemini wk", usedPct = 93.1, resetsAt = "2026-12-08T06:02:24.000Z" },
+        new { id = "3p-5h", label = "Claude & GPT · 5h", shortLabel = "3P 5h", usedPct = 0.0, resetsAt = (string?)null } }))!;
+    Assert(agyLimits.Select(x => (x.Label, x.Group)).SequenceEqual([("5h", "Gemini"), ("week", "Gemini"), ("5h", "Claude & GPT")]), "Antigravity windows keep their Gemini / Claude & GPT groups");
+    Assert(agyLimits[2].Window.ResetsAt == DateTime.MaxValue && agyLimits[2].Window.PercentAt(now) == 0, "a window without reset time is kept as-is (unused group)");
+    Assert(PaseoMapper.ParseUsageReport(System.Text.Json.JsonSerializer.SerializeToElement(new { id = "claude:x", sourceId = "claude", report = new { status = "error" } })) is null, "unavailable usage reports are ignored");
+    Assert(PaseoHome.AgentDeepLink("srv_-GSzuBae3srq", "a1") == "paseo://h/srv_-GSzuBae3srq/agent/a1", "Paseo agent deep link format");
+
+    // Paseo 홈: paseo.pid의 listen 주소와 server-id
+    var paseoHome = Directory.CreateTempSubdirectory("agenthud-paseo-home-").FullName;
+    Assert(PaseoHome.Discover(paseoHome) is null, "no ~/.paseo means no Paseo endpoint");
+    Directory.CreateDirectory(Path.Combine(paseoHome, ".paseo"));
+    await File.WriteAllTextAsync(Path.Combine(paseoHome, ".paseo", "paseo.pid"), "{\"pid\":1,\"listen\":\"127.0.0.1:7777\",\"serverId\":\"srv_a\"}");
+    await File.WriteAllTextAsync(Path.Combine(paseoHome, ".paseo", "server-id"), "srv_a\n");
+    Assert(PaseoHome.Discover(paseoHome) is { Endpoint.AbsoluteUri: "ws://127.0.0.1:7777/ws", ServerId: "srv_a" }, "Paseo endpoint and server id come from ~/.paseo");
+    Directory.Delete(paseoHome, true);
+}
+
+// Paseo 연결: 가짜 데몬과 WebSocket으로 hello → 목록 구독 → 업데이트·사용량
+{
+    await using var daemon = new FakePaseoDaemon();
+    daemon.Agents.Add(new { id = "a1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
+    daemon.Agents.Add(new { id = "g1", provider = "antigravity", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
+    daemon.Start();
+    var client = new PaseoClient(daemon.Endpoint, usageInterval: TimeSpan.FromMinutes(5), pingInterval: TimeSpan.FromMilliseconds(200), republishInterval: TimeSpan.FromMilliseconds(100));
+    var publishes = 0;
+    client.SessionsChanged += _ => Interlocked.Increment(ref publishes);
+    IReadOnlyList<AgentSession> lastSessions = [];
+    IReadOnlyList<PaseoLimit> lastLimits = [];
+    client.SessionsChanged += s => lastSessions = s;
+    client.UsageChanged += l => lastLimits = l;
+    using var cts = new CancellationTokenSource();
+    var run = client.RunAsync(cts.Token);
+    Assert(await Eventually(() => lastSessions.Count == 2 && lastSessions.Any(x => x is { Id: "paseo:a1", State: AgentState.Working })), "Paseo client publishes the subscribed agent list");
+    Assert(lastSessions.Any(x => x is { Id: "paseo:g1", AgentType: AgentType.Antigravity }), "client declares all_providers so plugin providers like Antigravity are listed");
+    Assert(daemon.Received.FirstOrDefault() == "hello" && daemon.Received.Contains("fetch_agents_request"), "client says hello before subscribing");
+    var before = Volatile.Read(ref publishes);
+    await Task.Delay(600);
+    Assert(Volatile.Read(ref publishes) - before >= 3, "the agent list is republished without updates so time-based rules (30 s rows, 5 min checks) re-evaluate");
+    await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "upsert", agent = new { id = "a1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:01:00Z", pendingPermissions = new[] { new { id = "p", provider = "claude", name = "Ask", kind = "question" } } } } } });
+    Assert(await Eventually(() => lastSessions.Any(x => x is { Id: "paseo:a1", State: AgentState.WaitingForInput })), "agent_update upsert changes state live");
+    Assert(await Eventually(() => lastLimits.Any(x => x.Agent == AgentType.ClaudeCode && x.Label == "5h")), "client requests and publishes usage reports");
+    Assert(await Eventually(() => daemon.Received.Contains("ping")), "client keeps the socket alive with pings");
+    await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "remove", agentId = "a1" } } });
+    Assert(await Eventually(() => lastSessions.Count == 1 && lastSessions[0].Id == "paseo:g1"), "agent_update remove drops the session");
+    await daemon.DropAsync();
+    Assert(await Eventually(() => run.IsCompleted) && run.IsCompletedSuccessfully, "client returns normally when the daemon drops the connection");
+}
+
+// 출처 전환: Auto에서 데몬이 뜨면 로컬 스캔을 멈추고 Paseo로, 데몬이 사라지면 유예 후 로컬로 복귀
+{
+    var nativeRoot = Directory.CreateTempSubdirectory("agenthud-native-").FullName;
+    var nativeProvider = new FixedProvider(nativeRoot, new AgentSession { Id = "codex:native", AgentType = AgentType.Codex, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow });
+    var sourceRegistry = new AgentSessionRegistry();
+    await using var daemon = new FakePaseoDaemon();
+    daemon.Agents.Add(new { id = "a1", provider = "codex", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
+    var options = new SessionSourceController.Options(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(100), PingInterval: TimeSpan.FromMilliseconds(200));
+    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options);
+    var switches = new List<SessionSource>();
+    sources.StateChanged += () => { lock (switches) if (switches.Count == 0 || switches[^1] != sources.Source) switches.Add(sources.Source); };
+    sources.Start();
+    Assert(await Eventually(() => sourceRegistry.FindSession("codex:native") is not null) && sources.Source == SessionSource.Native, "Auto uses local session files while Paseo is not running");
+    daemon.Start();
+    Assert(await Eventually(() => sources.IsPaseoActive && sourceRegistry.FindSession("paseo:a1") is not null), "Auto switches to Paseo once the daemon answers");
+    var callsAtSwitch = nativeProvider.Calls;
+    await Task.Delay(500);
+    Assert(nativeProvider.Calls == callsAtSwitch, "local scanning stops completely while Paseo is used");
+    Assert(sourceRegistry.FindSession("codex:native") is null, "local sessions are not mixed into the Paseo list");
+    await daemon.StopAsync();
+    // Windows는 닫힌 루프백 포트 연결 거부에 주소당 약 2초가 걸려(localhost = ::1 + 127.0.0.1) 복귀까지 수 초
+    Assert(await Eventually(() => sources.Source == SessionSource.Native && sourceRegistry.FindSession("codex:native") is not null, 15000), "Auto falls back to local files after the reconnect grace");
+    Assert(sourceRegistry.FindSession("paseo:a1") is null, "Paseo sessions are cleared after falling back");
+    sources.Mode = PaseoMode.Paseo;
+    Assert(await Eventually(() => sources.Source == SessionSource.None && sourceRegistry.GetAllAgents().Count == 0), "Paseo-only mode stops local scanning even while the daemon is down");
+    lock (switches) Assert(switches.SequenceEqual([SessionSource.Native, SessionSource.Paseo, SessionSource.Native, SessionSource.None]), $"source switches are announced in order ({string.Join(",", switches)})");
+    Directory.Delete(nativeRoot, true);
+}
 Console.WriteLine("All checks passed.");
+static async Task<bool> Eventually(Func<bool> condition, int timeoutMs = 3000)
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < timeoutMs) { if (condition()) return true; await Task.Delay(20); }
+    return condition();
+}
 static void Assert(bool condition, string name) { if (!condition) throw new Exception($"Assertion failed: {name}"); }
 
 sealed class CaptureHandler : HttpMessageHandler
@@ -1373,6 +1497,110 @@ sealed class CaptureHandler : HttpMessageHandler
         Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
         return new HttpResponseMessage(Status);
     }
+}
+
+sealed class FixedProvider(string root, AgentSession session) : IAgentProvider
+{
+    private int _calls;
+    public int Calls => Volatile.Read(ref _calls);
+    public AgentType AgentType => session.AgentType;
+    public IEnumerable<string> WatchRoots => [root];
+    public Task<IReadOnlyList<AgentSession>> DiscoverAsync(CancellationToken cancellationToken) { Interlocked.Increment(ref _calls); return Task.FromResult<IReadOnlyList<AgentSession>>([session]); }
+}
+
+// 로컬 Paseo 데몬 흉내: HttpListener WebSocket. hello/fetch_agents/usage/ping에 응답하고 받은 메시지 종류를 기록
+sealed class FakePaseoDaemon : IAsyncDisposable
+{
+    private readonly int _port;
+    private System.Net.HttpListener? _listener;
+    private System.Net.WebSockets.WebSocket? _socket;
+    private readonly SemaphoreSlim _send = new(1, 1);
+    public List<object> Agents { get; } = [];
+    // 실제 데몬처럼 all_providers를 선언하지 않은 클라이언트에는 예전 공급자만 보여 줌
+    private bool _allProviders;
+    private bool VisibleToClient(object agent) => _allProviders || System.Text.Json.JsonSerializer.SerializeToElement(agent).GetProperty("provider").GetString() is "claude" or "codex" or "opencode";
+    public System.Collections.Concurrent.ConcurrentQueue<string> Received { get; } = new();
+    public Uri Endpoint => new($"ws://localhost:{_port}/ws");
+    public FakePaseoDaemon()
+    {
+        var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start(); _port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
+    }
+    public void Start()
+    {
+        _listener = new System.Net.HttpListener();
+        _listener.Prefixes.Add($"http://localhost:{_port}/");
+        _listener.Start();
+        _ = AcceptLoopAsync(_listener);
+    }
+    private async Task AcceptLoopAsync(System.Net.HttpListener listener)
+    {
+        try
+        {
+            while (listener.IsListening)
+            {
+                var context = await listener.GetContextAsync();
+                if (!context.Request.IsWebSocketRequest) { context.Response.StatusCode = 400; context.Response.Close(); continue; }
+                var ws = (await context.AcceptWebSocketAsync(null)).WebSocket;
+                _socket = ws;
+                _ = ServeAsync(ws);
+            }
+        }
+        catch (Exception e) when (e is System.Net.HttpListenerException or ObjectDisposedException or InvalidOperationException) { }
+    }
+    private async Task ServeAsync(System.Net.WebSockets.WebSocket ws)
+    {
+        var buffer = new byte[65536];
+        try
+        {
+            while (ws.State == System.Net.WebSockets.WebSocketState.Open)
+            {
+                var result = await ws.ReceiveAsync(buffer, CancellationToken.None);
+                if (result.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) return;
+                using var doc = System.Text.Json.JsonDocument.Parse(buffer.AsMemory(0, result.Count));
+                var msg = doc.RootElement.TryGetProperty("message", out var inner) ? inner : doc.RootElement;
+                var type = msg.GetProperty("type").GetString()!;
+                Received.Enqueue(type);
+                if (type == "hello") _allProviders = msg.TryGetProperty("capabilities", out var caps) && caps.TryGetProperty("all_providers", out var all) && all.ValueKind == System.Text.Json.JsonValueKind.True;
+                switch (type)
+                {
+                    case "ping": await SendAsync(new { type = "pong" }); break;
+                    case "fetch_agents_request":
+                        await SendAsync(new { type = "session", message = new { type = "fetch_agents_response", payload = new { requestId = "agents", subscriptionId = "s1", entries = Agents.Where(VisibleToClient).Select(a => new { agent = a, project = (object?)null }).ToArray(), pageInfo = new { hasMore = false } } } });
+                        break;
+                    case "usage.list_reports.request":
+                        var requestId = msg.GetProperty("requestId").GetString();
+                        await SendAsync(new { type = "session", message = new { type = "usage.list_reports.update", payload = new { requestId, report = new { id = "claude:x", sourceId = "claude", report = new { status = "available", windows = new[] { new { id = "five_hour", label = "Session", shortLabel = "5h", usedPct = 10.0, resetsAt = "2026-12-03T09:50:00.000Z", durationSeconds = 18000 } } } } } } });
+                        await SendAsync(new { type = "session", message = new { type = "usage.list_reports.response", payload = new { requestId, error = (string?)null } } });
+                        break;
+                }
+            }
+        }
+        catch (Exception e) when (e is System.Net.WebSockets.WebSocketException or ObjectDisposedException or OperationCanceledException) { }
+    }
+    public async Task SendAsync(object message)
+    {
+        var ws = _socket ?? throw new InvalidOperationException("no client");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(message));
+        await _send.WaitAsync();
+        try { await ws.SendAsync(bytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None); }
+        finally { _send.Release(); }
+    }
+    // 연결만 끊기(데몬 재시작 흉내)
+    public async Task DropAsync()
+    {
+        if (_socket is { State: System.Net.WebSockets.WebSocketState.Open } ws)
+            try { using var timeout = new CancellationTokenSource(3000); await ws.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "bye", timeout.Token); }
+            catch (Exception e) when (e is System.Net.WebSockets.WebSocketException or OperationCanceledException) { }
+    }
+    // 데몬 종료(포트 닫힘)
+    public async Task StopAsync()
+    {
+        _socket?.Abort();
+        _listener?.Stop(); _listener?.Close(); _listener = null;
+        await Task.CompletedTask;
+    }
+    public async ValueTask DisposeAsync() => await StopAsync();
 }
 
 sealed class CountingProvider(string root) : IAgentProvider

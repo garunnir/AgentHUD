@@ -6,9 +6,11 @@ public sealed class AgentDiscoveryService : IAsyncDisposable
     private readonly AgentSessionRegistry _registry;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
+    // 해제 뒤 늦게 도착한 감시 이벤트가 _stop.Token(ObjectDisposedException)에 닿지 않도록 미리 받아 둠
+    private readonly CancellationToken _token;
     private readonly List<FileSystemWatcher> _watchers = [];
     private Task? _loop;
-    public AgentDiscoveryService(IEnumerable<IAgentProvider> providers, AgentSessionRegistry registry) { _providers = providers.ToArray(); _registry = registry; }
+    public AgentDiscoveryService(IEnumerable<IAgentProvider> providers, AgentSessionRegistry registry) { _providers = providers.ToArray(); _registry = registry; _token = _stop.Token; }
     public void Start()
     {
         foreach (var root in _providers.SelectMany(x => x.WatchRoots).Distinct(StringComparer.OrdinalIgnoreCase).Where(Directory.Exists))
@@ -25,7 +27,7 @@ public sealed class AgentDiscoveryService : IAsyncDisposable
     private void OnChange(object sender, FileSystemEventArgs args)
     {
         if (IsIgnoredChange(args.FullPath) || Interlocked.Exchange(ref _changeScheduled, 1) == 1) return;
-        var token = _stop.Token;
+        var token = _token;
         _ = Task.Run(async () =>
         {
             try { await Task.Delay(ChangeDelay, token); }

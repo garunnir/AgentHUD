@@ -19,6 +19,8 @@ public sealed class AntigravityUsageCli : IDisposable
     // /usage에 없는 이미지 생성 한도(CLI·VS Code 확장 transcript에서 집계, AntigravityImageQuota 참고)
     public AntigravityImageQuota? ImageQuota { get; private set; }
     public event Action? Updated;
+    // Paseo가 Antigravity 사용량을 주는 동안 agy /usage 실행을 멈춘다(이미지 한도 로그 집계는 계속)
+    public bool QueryPaused { get; set; }
 
     public AntigravityUsageCli(string dataDirectory)
     {
@@ -57,7 +59,7 @@ public sealed class AntigravityUsageCli : IDisposable
                 var write = LatestConversationWrite();
                 var since = DateTime.UtcNow - _lastFetch;
                 // 대화가 바뀌었으면 2분 간격으로, 값이 없으면(로그아웃·실패) 30분 간격으로만 재시도
-                if ((write > _lastSeenWrite && since >= MinInterval) || (Latest is null && since >= RetryInterval)) { _lastSeenWrite = write; await RefreshAsync(); }
+                if (!QueryPaused && ((write > _lastSeenWrite && since >= MinInterval) || (Latest is null && since >= RetryInterval))) { _lastSeenWrite = write; await RefreshAsync(); }
                 else if (Latest is not null || ImageQuota is not null) Updated?.Invoke(); // 리셋 시각 경과·이미지 로그 반영
             } while (await timer.WaitForNextTickAsync(_stop.Token));
         }

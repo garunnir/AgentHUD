@@ -179,6 +179,24 @@
             <TextBlock Margin="0,4,0,0" Text="{local:Tr Cursor.Hint}" Foreground="#91A0B5" FontSize="11" TextWrapping="Wrap"/>
           </StackPanel>
         </TabItem>
+        <TabItem Header="{local:Tr Settings.Tab.Paseo}">
+          <StackPanel>
+            <DockPanel>
+              <ComboBox DockPanel.Dock="Right" Width="170" SelectedValuePath="Tag" SelectedValue="{Binding PaseoModeName, Mode=TwoWay}" FontSize="12">
+                <ComboBoxItem Tag="Auto" Content="{local:Tr Settings.PaseoMode.Auto}"/>
+                <ComboBoxItem Tag="Native" Content="{local:Tr Settings.PaseoMode.Native}"/>
+                <ComboBoxItem Tag="Paseo" Content="{local:Tr Settings.PaseoMode.Paseo}"/>
+              </ComboBox>
+              <TextBlock Text="{local:Tr Settings.PaseoMode}" Foreground="#DCE3ED" FontSize="12" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock Margin="0,4,0,0" Text="{Binding PaseoStatus}" Foreground="#AEB8C6" FontSize="11" TextWrapping="Wrap"/>
+            <TextBlock Margin="0,4,0,0" Text="{local:Tr Settings.PaseoModeHint}" Foreground="#91A0B5" FontSize="11" TextWrapping="Wrap"/>
+            <CheckBox Margin="0,14,0,0" IsChecked="{Binding PillOnlyWhenPaseoMinimized, Mode=TwoWay}" Foreground="#DCE3ED" FontSize="12">
+              <TextBlock Text="{local:Tr Settings.PillOnlyWhenPaseoMinimized}" TextWrapping="Wrap"/>
+            </CheckBox>
+            <TextBlock Margin="0,4,0,0" Text="{local:Tr Settings.PillOnlyWhenPaseoMinimizedHint}" Foreground="#91A0B5" FontSize="11" TextWrapping="Wrap"/>
+          </StackPanel>
+        </TabItem>
       </TabControl>
     </StackPanel>
     </ScrollViewer>

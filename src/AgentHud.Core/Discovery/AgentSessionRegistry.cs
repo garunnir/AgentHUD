@@ -43,13 +43,14 @@ public sealed class AgentSessionRegistry
         Changed?.Invoke(this, EventArgs.Empty);
     }
     public bool Remove(string id) { bool removed; lock (_gate) removed = _sessions.Remove(id); if (removed) Changed?.Invoke(this, EventArgs.Empty); return removed; }
-    public void Replace(IEnumerable<AgentSession> sessions)
+    // retainUnread=false: 세션 출처가 바뀔 때(로컬 파일 ↔ Paseo) 이전 출처의 완료 표시를 남기지 않음(같은 대화가 두 번 보이지 않게)
+    public void Replace(IEnumerable<AgentSession> sessions, bool retainUnread = true)
     {
         var latest = sessions.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.LastActivityAt).First());
         lock (_gate)
         {
             var tracked = latest.ToDictionary(x => x.Key, x => TrackCompletion(x.Value));
-            foreach (var previous in _sessions.Values.Where(x => x.HasUnreadCompletion && !tracked.ContainsKey(x.Id)))
+            foreach (var previous in _sessions.Values.Where(x => retainUnread && x.HasUnreadCompletion && !tracked.ContainsKey(x.Id)))
             {
                 var retained = TrackCompletion(previous with { IsActive = false });
                 if (retained.HasUnreadCompletion) tracked[previous.Id] = retained;

@@ -37,7 +37,9 @@ public sealed record AgentSession
     // Antigravity: VS Code 확장(~/.gemini/antigravity) 세션만 대화 URI로 열 수 있음 (CLI 전용 ~/.gemini/antigravity-cli는 프로젝트 폴더만)
     public bool SupportsConversationUri { get; init; }
     // 더블클릭 시 VS Code에 전달할 대화 URI (확장 핸들러가 확인된 에이전트만)
-    public string? ConversationUri => ConversationId is not { } conversation ? null : AgentType switch
+    // Paseo가 관리하는 세션이면 Paseo 에이전트 ID. 더블클릭은 VS Code 대신 Paseo 딥링크로 열고, 자동 재개·Remote Control 대상에서 뺀다
+    public string? PaseoAgentId { get; init; }
+    public string? ConversationUri => PaseoAgentId is not null || ConversationId is not { } conversation ? null : AgentType switch
     {
         AgentType.ClaudeCode => $"vscode://anthropic.claude-code/open?session={Uri.EscapeDataString(conversation)}",
         AgentType.Codex => $"vscode://openai.chatgpt/local/{Uri.EscapeDataString(conversation)}",
@@ -45,7 +47,7 @@ public sealed record AgentSession
         _ => null
     };
     // 행에 마우스를 올리면 제목 자리에 보이는 더블클릭 동작 (MainWindow.OpenInVsCode와 맞출 것)
-    public string? OpenHint => string.IsNullOrWhiteSpace(WorktreePath ?? ProjectPath) ? null : Loc.T(AgentType switch
+    public string? OpenHint => PaseoAgentId is not null ? Loc.T("Session.OpenPaseo") : string.IsNullOrWhiteSpace(WorktreePath ?? ProjectPath) ? null : Loc.T(AgentType switch
     {
         AgentType.Cursor => "Session.OpenCursorProject",
         _ when ConversationUri is not null => "Session.OpenVsCodeConversation",

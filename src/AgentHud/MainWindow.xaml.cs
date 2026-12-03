@@ -16,7 +16,8 @@ namespace AgentHud;
 public partial class MainWindow : Window, INotifyPropertyChanged
 {
     private readonly AgentSessionRegistry _registry = new();
-    private readonly AgentDiscoveryService _discovery;
+    // 세션 정보 출처: 로컬 세션 파일 스캔(AgentDiscoveryService) 또는 Paseo 데몬
+    private readonly SessionSourceController _sources;
     private bool _expanded;
     private Size _compactSize = new(280, 220);
     private bool _minimized;
@@ -51,8 +52,46 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (value == CodexActiveMinutes) return;
             _codex.ActiveWindow = TimeSpan.FromMinutes(value);
             PropertyChanged?.Invoke(this, new(nameof(CodexActiveMinutes)));
-            _ = _discovery.RefreshAsync(CancellationToken.None);
+            _ = _sources.RefreshNativeAsync();
         }
+    }
+    // Paseo 연동: 출처 선택(Auto/Native/Paseo), 연결 상태, "Paseo 창이 최소화됐을 때만 알약 표시"
+    public string PaseoModeName
+    {
+        get => _sources.Mode.ToString();
+        set
+        {
+            if (!Enum.TryParse<PaseoMode>(value, out var mode) || mode == _sources.Mode) return;
+            _sources.Mode = mode;
+            PropertyChanged?.Invoke(this, new(nameof(PaseoModeName)));
+        }
+    }
+    public string PaseoStatus => _sources.Source switch
+    {
+        SessionSource.Paseo => Loc.F("Paseo.Status.Connected", _sources.PaseoAgentCount),
+        SessionSource.Native => Loc.T("Paseo.Status.Local"),
+        _ => Loc.T("Paseo.Status.Waiting")
+    };
+    private bool _pillOnlyWhenPaseoMinimized;
+    private PaseoWindowWatcher? _paseoWatcher;
+    public bool PillOnlyWhenPaseoMinimized
+    {
+        get => _pillOnlyWhenPaseoMinimized;
+        set
+        {
+            if (_pillOnlyWhenPaseoMinimized == value) return;
+            SetField(ref _pillOnlyWhenPaseoMinimized, value, nameof(PillOnlyWhenPaseoMinimized));
+            _paseoWatcher?.Dispose(); _paseoWatcher = null;
+            if (value) { _paseoWatcher = new PaseoWindowWatcher(); _paseoWatcher.Changed += ApplyPillVisibility; }
+            ApplyPillVisibility();
+        }
+    }
+    // 알약(최소화) 상태에서 옵션이 켜져 있고 Paseo 창이 하나라도 열려 있으면 HUD를 숨김. Paseo가 없으면 항상 표시
+    private void ApplyPillVisibility()
+    {
+        var hide = _minimized && _pillOnlyWhenPaseoMinimized && PaseoWindows.AllMinimized() == false;
+        if (hide && IsVisible) Hide();
+        else if (!hide && !IsVisible && IsLoaded) { ShowActivated = false; Show(); }
     }
     private readonly AutoResumer _resumer = new(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud"));
     public bool AutoResume
@@ -104,7 +143,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private async void TriggerRemoteControl(string reason)
     {
         if (!_remote.TryBegin()) return;
-        var result = await _remote.LaunchAsync(_registry.GetAllAgents(), reason);
+        // Paseo 세션 ID는 Claude 대화 ID가 아니므로 Remote Control(--resume) 대상에서 뺀다
+        var result = await _remote.LaunchAsync(_registry.GetAllAgents().Where(x => x.PaseoAgentId is null).ToArray(), reason);
         SleepInhibitor.Set(_remote.IsRunning || _registry.GetAllAgents().Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking or AgentState.Monitoring));
         if (!NotificationsEnabled) return;
         var body = result.Outcome switch
@@ -202,6 +242,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly Dictionary<string, AgentState> _lastStates = [];
     private readonly TurnTimer _turns = new();
     private bool _soundsPrimed;
+    private SessionSource _lastSource = SessionSource.None;
     private void PlayStateSounds(IReadOnlyCollection<AgentSession> all)
     {
         bool complete = false, ask = false;
@@ -229,7 +270,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         if (events.Count > 0 && NotificationsEnabled) _ = _discord.NotifyAsync(events);
         foreach (var id in _lastStates.Keys.Where(id => !seen.Contains(id)).ToArray()) { _lastStates.Remove(id); _turns.Forget(id); }
-        _soundsPrimed = true;
+        // 출처 전환 중의 빈 목록으로는 준비 완료로 보지 않음(새 출처의 첫 목록이 한꺼번에 알림으로 울리지 않게)
+        _soundsPrimed |= all.Count > 0;
         if (!NotificationsEnabled) return;
         if (ask && AskSoundEnabled) SoundSetting.Play(AskSound, AskSoundFile);
         else if (complete && CompleteSoundEnabled) SoundSetting.Play(CompleteSound, CompleteSoundFile);
@@ -378,7 +420,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _openCodeGo.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(OpenCodeGoStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _cursorUsage.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(CursorUsageStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _antigravity.Updated += () => Dispatcher.BeginInvoke(() => UpdateUsage(_registry.GetAllAgents()));
-        _discovery = new AgentDiscoveryService([new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), new AntigravityProvider(home)], _registry);
+        IAgentProvider[] providers = [new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), new AntigravityProvider(home)];
+        _sources = new SessionSourceController(() => new AgentDiscoveryService(providers, _registry), _registry, () => PaseoHome.Discover(home, Environment.GetEnvironmentVariable("PASEO_HOME"))?.Endpoint);
+        // 출처가 바뀌면 새 목록의 첫 상태는 알리지 않음(전환 때 소리·Discord가 몰아서 울리지 않게). Replace보다 먼저 와야 하므로 Invoke
+        _sources.StateChanged += () => Dispatcher.Invoke(() =>
+        {
+            if (_sources.Source != _lastSource) { _lastSource = _sources.Source; _soundsPrimed = false; }
+            PropertyChanged?.Invoke(this, new(nameof(PaseoStatus)));
+            UpdateUsage(_registry.GetAllAgents());
+        });
         _registry.Changed += (_, _) => Dispatcher.Invoke(UpdateSessions);
         ContentRendered += (_, _) => _desktopFollower ??= new VirtualDesktopFollower(new WindowInteropHelper(this).Handle);
         Closed += (_, _) => { _desktopFollower?.Dispose(); SleepInhibitor.Set(false); };
@@ -386,7 +436,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Closed += (_, _) => _magicListener?.Dispose();
         _discord.WebhookUrl = DiscordWebhookStore.Load();
         _discord.LogDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud");
-        Loaded += (_, _) => { RestorePlacement(); _discovery.Start(); _claudeApi.Start(); _openCodeGo.Start(); _cursorUsage.Start(); _antigravity.Start(); StartUpdateTimer(); };
+        Loaded += (_, _) => { RestorePlacement(); _sources.Start();_claudeApi.Start(); _openCodeGo.Start(); _cursorUsage.Start(); _antigravity.Start(); StartUpdateTimer(); };
         Closing += OnClosing;
         // 최소화 중 세션 수가 바뀌어 폭이 변해도 오른쪽 끝을 고정
         SizeChanged += (_, _) => { if (_minimized) Left = _anchorRight - ActualWidth; };
@@ -395,7 +445,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void UpdateSessions()
     {
         var all = _registry.GetAllAgents();
-        _resumer.Check(all);
+        // Paseo가 세션을 관리하는 동안 자동 재개는 하지 않음(Paseo 밖에 같은 대화의 프로세스를 하나 더 띄우게 됨)
+        if (!_sources.IsPaseoActive) _resumer.Check(all);
+        PropertyChanged?.Invoke(this, new(nameof(PaseoStatus)));
         // 띄운 Remote Control이 원격 입력을 기다리는 동안 다시 잠들지 않게 함
         SleepInhibitor.Set(_remote.IsRunning || all.Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking or AgentState.Monitoring));
         PlayStateSounds(all);
@@ -522,8 +574,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var now = DateTime.UtcNow;
         var rows = new List<UsageRow>();
+        // Paseo 연결 중이면 데몬이 받아 둔 사용량(Claude oauth/usage, Codex wham/usage, agy 플러그인)을 우선 사용
+        var paseo = _sources.IsPaseoActive ? _sources.PaseoUsage : [];
+        bool FromPaseo(AgentType type) => paseo.Any(x => x.Agent == type);
+        _antigravity.QueryPaused = FromPaseo(AgentType.Antigravity);
         var claude = all.Where(x => x.AgentType == AgentType.ClaudeCode).ToArray();
-        if (claude.Length > 0)
+        if (claude.Length > 0 && FromPaseo(AgentType.ClaudeCode)) { rows.AddRange(PaseoRows(paseo, AgentType.ClaudeCode, now)); ClaudeDetectedAccount = ""; }
+        else if (claude.Length > 0)
         {
             // 가장 최근 활동 Claude 세션의 organizationUuid로 사용량 API 계정을, 설정 루트로 statusLine 값을 고른다.
             var focus = claude.OrderByDescending(x => x.LastActivityAt).First();
@@ -552,7 +609,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         else ClaudeDetectedAccount = "";
         // 한도는 계정 단위라 가장 최근 활동한 세션의 값을 사용
-        if (all.Any(x => x.AgentType == AgentType.Codex))
+        if (all.Any(x => x.AgentType == AgentType.Codex) && FromPaseo(AgentType.Codex)) rows.AddRange(PaseoRows(paseo, AgentType.Codex, now));
+        else if (all.Any(x => x.AgentType == AgentType.Codex))
         {
             var codex = all.Where(x => x.AgentType == AgentType.Codex && x.PrimaryLimit is not null).MaxBy(x => x.LastActivityAt);
             if (codex is null) rows.Add(new(AgentType.Codex, "", null, Loc.T("Usage.NoLimitInfo")));
@@ -581,7 +639,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else if (_cursorUsage.HasCookies) rows.Add(new(AgentType.Cursor, "Cursor", null, CursorUsageStatus));
         }
         // agy는 세션 목록을 읽지 않으므로 설치·로그인돼 값이 있으면 표시. 한 번도 안 쓴 그룹(100%, 리셋 없음)은 숨기되 전부 미사용이면 첫 그룹만
-        if (_antigravity.Latest is { } agy)
+        if (FromPaseo(AgentType.Antigravity)) rows.AddRange(PaseoRows(paseo, AgentType.Antigravity, now));
+        else if (_antigravity.Latest is { } agy)
         {
             var groups = agy.Groups.Where(g => g.InUse).DefaultIfEmpty(agy.Groups[0]).ToArray();
             foreach (var group in groups)
@@ -606,6 +665,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else if (UsageRows[i] != rows[i]) UsageRows[i] = rows[i];
         }
         while (UsageRows.Count > rows.Count) UsageRows.RemoveAt(UsageRows.Count - 1);
+    }
+    // Paseo 사용량 → 게이지. 한도 그룹이 여럿이면(Antigravity: Gemini / Claude & GPT) 쓴 적 있는 그룹만, 전부 미사용이면 첫 그룹만(agy 표시와 같은 규칙)
+    private static IEnumerable<UsageRow> PaseoRows(IReadOnlyList<PaseoLimit> all, AgentType type, DateTime now)
+    {
+        var groups = all.Where(x => x.Agent == type).GroupBy(x => x.Group ?? "").ToArray();
+        var first = groups[0].Key;
+        var shown = groups.Where(g => g.Any(x => x.Window.UsedPercent > 0 || x.Window.ResetsAt != DateTime.MaxValue)).DefaultIfEmpty(groups[0]);
+        foreach (var group in shown)
+            foreach (var limit in group)
+            {
+                var row = CodexRow(type, limit.Label, limit.Window, now);
+                // 눈금 계산(CodexRow)은 5시간·7일 창만 맞으므로 다른 길이는 숨김
+                if (limit.Length != TimeSpan.FromHours(5) && limit.Length != TimeSpan.FromDays(7)) row = row with { PacePercent = null };
+                yield return group.Key.Length == 0 ? row : row with { Prefix = group.Key == first ? null : group.Key[..1] + " ", GroupName = group.Key };
+            }
     }
     private static UsageRow ClaudeRow(string label, long tokens, double budgetM) =>
         budgetM <= 0 ? new(AgentType.ClaudeCode, label, null, Loc.F("Usage.Tokens", FormatTokens(tokens)))
@@ -643,6 +717,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private static async void OpenInVsCode(AgentSession session)
     {
+        if (session.PaseoAgentId is { } agentId) { OpenInPaseo(agentId); return; }
         var path = session.WorktreePath ?? session.ProjectPath;
         if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return;
         if (session.AgentType == AgentType.Cursor)
@@ -656,6 +731,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try { using var code = Process.Start(new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "code", path }, CreateNoWindow = true, UseShellExecute = false }); if (code is not null) await code.WaitForExitAsync(); }
         catch { ShellOpen("vscode://file/" + path.Replace('\\', '/')); }
         if (session.ConversationUri is { } uri) { await Task.Delay(700); ShellOpen(uri); }
+    }
+    // Paseo.exe에 딥링크를 인자로 넘기면 실행 중인 인스턴스가 해당 에이전트를 연다(새 프로세스는 single-instance로 바로 종료).
+    // 실행 파일이나 서버 ID를 못 찾거나 실패하면 Paseo 창만 앞으로 가져온다
+    private static void OpenInPaseo(string agentId)
+    {
+        PaseoWindows.AllowForeground();
+        if (PaseoWindows.ExecutablePath() is { } exe && PaseoHome.Discover(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetEnvironmentVariable("PASEO_HOME"))?.ServerId is { } serverId)
+        {
+            try { using var p = Process.Start(new ProcessStartInfo(exe) { ArgumentList = { PaseoHome.AgentDeepLink(serverId, agentId) }, UseShellExecute = false }); return; }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        }
+        PaseoWindows.Focus();
     }
     private static void ShellOpen(string target) { try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { } }
     private void ToggleExpanded()
@@ -699,6 +786,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             Left = _anchorRight - _restoreSize.Width;
             Width = _restoreSize.Width; Height = _restoreSize.Height;
         }
+        ApplyPillVisibility();
     }
     private void Memo_OnClick(object sender, RoutedEventArgs e) => ShowMemo("", Loc.T("Main.Memo"), Memos.Global, Memos.SetGlobal);
     private void ProjectMemo_OnClick(object sender, RoutedEventArgs e)
@@ -743,12 +831,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         foreach (var w in _memoWindows.Values.ToArray()) w.Close();
         foreach (var w in _notifications.ToArray()) w.Close();
         SavePlacement();
-        await _discovery.DisposeAsync();
+        _paseoWatcher?.Dispose();
+        await _sources.DisposeAsync();
     }
     private static string PlacementPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentHud", "placement.json");
     private void RestorePlacement()
     {
-        try { if (File.Exists(PlacementPath)) { var p = JsonSerializer.Deserialize<Placement>(File.ReadAllText(PlacementPath)); if (p is not null) { UiLanguage = p.Language ?? Loc.Auto; ShowWaitingSymbols = p.ShowWaitingSymbols; ShowPaceMarker = p.ShowPaceMarker; CodexActiveMinutes = p.CodexActiveMinutes; AutoResume = p.AutoResume; NotifyLimitReset = p.NotifyLimitReset; NotifyVisibleOnly = p.NotifyVisibleOnly; ClaudeOrgId = p.ClaudeOrgId ?? ""; OpenCodeWorkspaceId = p.OpenCodeWorkspaceId ?? ""; ClaudeBudget5h = p.ClaudeBudget5h; ClaudeBudgetWeek = p.ClaudeBudgetWeek; _autoUpdateCheck = p.AutoUpdateCheck; DiscordEnabled = p.DiscordEnabled; DiscordNotifyAsk = p.DiscordNotifyAsk; DiscordNotifyComplete = p.DiscordNotifyComplete; NotificationsEnabled = p.NotificationsEnabled; RemoteControlPort = p.RemoteControlPort; RemoteControlPassword = p.RemoteControlPassword ?? ""; RemoteControlOnWake = p.RemoteControlOnWake; if (p.ResumePrompt is { } prompt) ResumePrompt = prompt; CompleteSoundEnabled = p.CompleteSoundEnabled && p.CompleteSound != SoundSetting.Off; CompleteSound = p.CompleteSound == SoundSetting.Off ? "Asterisk" : p.CompleteSound; CompleteSoundFile = p.CompleteSoundFile ?? ""; AskSoundEnabled = p.AskSoundEnabled && p.AskSound != SoundSetting.Off; AskSound = p.AskSound == SoundSetting.Off ? "Exclamation" : p.AskSound; AskSoundFile = p.AskSoundFile ?? ""; Left = p.Left; Top = p.Top; if (double.IsFinite(p.Width) && p.Width >= MinWidth) Width = p.Width; if (double.IsFinite(p.Height) && p.Height >= MinHeight) Height = p.Height; ApplyClaudeLimitDefaults(p); } } else { Left = SystemParameters.WorkArea.Right - Width - 20; Top = 20; ApplyClaudeLimitDefaults(null); } } catch { Left = SystemParameters.WorkArea.Right - Width - 20; Top = 20; ApplyClaudeLimitDefaults(null); }
+        try { if (File.Exists(PlacementPath)) { var p = JsonSerializer.Deserialize<Placement>(File.ReadAllText(PlacementPath)); if (p is not null) { UiLanguage = p.Language ?? Loc.Auto; ShowWaitingSymbols = p.ShowWaitingSymbols; ShowPaceMarker = p.ShowPaceMarker; CodexActiveMinutes = p.CodexActiveMinutes; AutoResume = p.AutoResume; NotifyLimitReset = p.NotifyLimitReset; NotifyVisibleOnly = p.NotifyVisibleOnly; ClaudeOrgId = p.ClaudeOrgId ?? ""; OpenCodeWorkspaceId = p.OpenCodeWorkspaceId ?? ""; ClaudeBudget5h = p.ClaudeBudget5h; ClaudeBudgetWeek = p.ClaudeBudgetWeek; _autoUpdateCheck = p.AutoUpdateCheck; DiscordEnabled = p.DiscordEnabled; DiscordNotifyAsk = p.DiscordNotifyAsk; DiscordNotifyComplete = p.DiscordNotifyComplete; NotificationsEnabled = p.NotificationsEnabled; RemoteControlPort = p.RemoteControlPort; RemoteControlPassword = p.RemoteControlPassword ?? ""; RemoteControlOnWake = p.RemoteControlOnWake; PaseoModeName = p.PaseoMode ?? nameof(PaseoMode.Auto); PillOnlyWhenPaseoMinimized = p.PillOnlyWhenPaseoMinimized; if (p.ResumePrompt is { } prompt) ResumePrompt = prompt; CompleteSoundEnabled = p.CompleteSoundEnabled && p.CompleteSound != SoundSetting.Off; CompleteSound = p.CompleteSound == SoundSetting.Off ? "Asterisk" : p.CompleteSound; CompleteSoundFile = p.CompleteSoundFile ?? ""; AskSoundEnabled = p.AskSoundEnabled && p.AskSound != SoundSetting.Off; AskSound = p.AskSound == SoundSetting.Off ? "Exclamation" : p.AskSound; AskSoundFile = p.AskSoundFile ?? ""; Left = p.Left; Top = p.Top; if (double.IsFinite(p.Width) && p.Width >= MinWidth) Width = p.Width; if (double.IsFinite(p.Height) && p.Height >= MinHeight) Height = p.Height; ApplyClaudeLimitDefaults(p); } } else { Left = SystemParameters.WorkArea.Right - Width - 20; Top = 20; ApplyClaudeLimitDefaults(null); } } catch { Left = SystemParameters.WorkArea.Right - Width - 20; Top = 20; ApplyClaudeLimitDefaults(null); }
     }
     // 기존 사용자 마이그레이션: placement.json에 선택 기록이 없으면(처음 실행 또는 이전 버전 업그레이드) statusLine을
     // 조용히 한 번 연동(기본값, 실패해도 다음 실행에서 재시도). usage API는 이미 로그인해 둔
@@ -761,9 +850,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     private void SavePlacement()
     {
-        try { Directory.CreateDirectory(Path.GetDirectoryName(PlacementPath)!); var p = _minimized ? new Placement(_anchorRight - _restoreSize.Width, Top, _restoreSize.Width, _restoreSize.Height) : new Placement(Left, Top, ActualWidth, ActualHeight); File.WriteAllText(PlacementPath, JsonSerializer.Serialize(p with { Language = UiLanguage, ShowWaitingSymbols = ShowWaitingSymbols, ShowPaceMarker = ShowPaceMarker, CodexActiveMinutes = CodexActiveMinutes, AutoResume = AutoResume, ResumePrompt = _resumer.CustomPrompt, NotifyLimitReset = NotifyLimitReset, NotifyVisibleOnly = NotifyVisibleOnly, ClaudeOrgId = ClaudeOrgId, OpenCodeWorkspaceId = OpenCodeWorkspaceId, ClaudeBudget5h = ClaudeBudget5h, ClaudeBudgetWeek = ClaudeBudgetWeek, CompleteSound = CompleteSound, CompleteSoundFile = CompleteSoundFile, AskSound = AskSound, AskSoundFile = AskSoundFile, CompleteSoundEnabled = CompleteSoundEnabled, AskSoundEnabled = AskSoundEnabled, ClaudeLinkEnabled = _claudeLinkChoice ?? ClaudeLimitLinked, ClaudeApiEnabled = ClaudeApiEnabled, AutoUpdateCheck = AutoUpdateCheck, DiscordEnabled = DiscordEnabled, DiscordNotifyAsk = DiscordNotifyAsk, DiscordNotifyComplete = DiscordNotifyComplete, NotificationsEnabled = NotificationsEnabled, RemoteControlOnWake = RemoteControlOnWake, RemoteControlPort = RemoteControlPort, RemoteControlPassword = RemoteControlPassword.Length == 0 ? null : RemoteControlPassword })); } catch { }
+        try { Directory.CreateDirectory(Path.GetDirectoryName(PlacementPath)!); var p = _minimized ? new Placement(_anchorRight - _restoreSize.Width, Top, _restoreSize.Width, _restoreSize.Height) : new Placement(Left, Top, ActualWidth, ActualHeight); File.WriteAllText(PlacementPath, JsonSerializer.Serialize(p with { Language = UiLanguage, ShowWaitingSymbols = ShowWaitingSymbols, ShowPaceMarker = ShowPaceMarker, CodexActiveMinutes = CodexActiveMinutes, AutoResume = AutoResume, ResumePrompt = _resumer.CustomPrompt, NotifyLimitReset = NotifyLimitReset, NotifyVisibleOnly = NotifyVisibleOnly, ClaudeOrgId = ClaudeOrgId, OpenCodeWorkspaceId = OpenCodeWorkspaceId, ClaudeBudget5h = ClaudeBudget5h, ClaudeBudgetWeek = ClaudeBudgetWeek, CompleteSound = CompleteSound, CompleteSoundFile = CompleteSoundFile, AskSound = AskSound, AskSoundFile = AskSoundFile, CompleteSoundEnabled = CompleteSoundEnabled, AskSoundEnabled = AskSoundEnabled, ClaudeLinkEnabled = _claudeLinkChoice ?? ClaudeLimitLinked, ClaudeApiEnabled = ClaudeApiEnabled, AutoUpdateCheck = AutoUpdateCheck, DiscordEnabled = DiscordEnabled, DiscordNotifyAsk = DiscordNotifyAsk, DiscordNotifyComplete = DiscordNotifyComplete, NotificationsEnabled = NotificationsEnabled, RemoteControlOnWake = RemoteControlOnWake, RemoteControlPort = RemoteControlPort, RemoteControlPassword = RemoteControlPassword.Length == 0 ? null : RemoteControlPassword, PaseoMode = PaseoModeName, PillOnlyWhenPaseoMinimized = PillOnlyWhenPaseoMinimized })); } catch { }
     }
-    private sealed record Placement(double Left, double Top, double Width = 280, double Height = 220, bool ShowWaitingSymbols = false, int CodexActiveMinutes = 5, bool AutoResume = false, string? ResumePrompt = null, bool NotifyLimitReset = true, bool NotifyVisibleOnly = true, double ClaudeBudget5h = 0, double ClaudeBudgetWeek = 0, string? ClaudeOrgId = null, string CompleteSound = "Asterisk", string? CompleteSoundFile = null, string AskSound = "Exclamation", string? AskSoundFile = null, bool CompleteSoundEnabled = true, bool AskSoundEnabled = true, string? Language = null, string? OpenCodeWorkspaceId = null, bool? ClaudeLinkEnabled = null, bool? ClaudeApiEnabled = null, bool AutoUpdateCheck = true, bool ShowPaceMarker = true, bool DiscordEnabled = false, bool DiscordNotifyAsk = true, bool DiscordNotifyComplete = true, bool NotificationsEnabled = true, bool RemoteControlOnWake = false, int RemoteControlPort = 9, string? RemoteControlPassword = null);
+    private sealed record Placement(double Left, double Top, double Width = 280, double Height = 220, bool ShowWaitingSymbols = false, int CodexActiveMinutes = 5, bool AutoResume = false, string? ResumePrompt = null, bool NotifyLimitReset = true, bool NotifyVisibleOnly = true, double ClaudeBudget5h = 0, double ClaudeBudgetWeek = 0, string? ClaudeOrgId = null, string CompleteSound = "Asterisk", string? CompleteSoundFile = null, string AskSound = "Exclamation", string? AskSoundFile = null, bool CompleteSoundEnabled = true, bool AskSoundEnabled = true, string? Language = null, string? OpenCodeWorkspaceId = null, bool? ClaudeLinkEnabled = null, bool? ClaudeApiEnabled = null, bool AutoUpdateCheck = true, bool ShowPaceMarker = true, bool DiscordEnabled = false, bool DiscordNotifyAsk = true, bool DiscordNotifyComplete = true, bool NotificationsEnabled = true, bool RemoteControlOnWake = false, int RemoteControlPort = 9, string? RemoteControlPassword = null, string? PaseoMode = null, bool PillOnlyWhenPaseoMinimized = false);
 }
 
 
