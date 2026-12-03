@@ -54,8 +54,8 @@ public static class PaseoMapper
         _ => null
     };
 
-    // fetch_agents_response의 entries[].agent / agent_update의 payload.agent (AgentSnapshotPayload)
-    public static AgentSession? ToSession(JsonElement agent, DateTime nowUtc)
+    // fetch_agents_response의 entries[].agent / agent_update의 payload.agent (AgentSnapshotPayload), project는 같은 항목의 ProjectPlacementPayload
+    public static AgentSession? ToSession(JsonElement agent, DateTime nowUtc, JsonElement? project = null)
     {
         if (Bool(agent, "internal") || Bool(agent, "background")) return null;
         if (agent.TryGetProperty("archivedAt", out var archived) && archived.ValueKind == JsonValueKind.String) return null;
@@ -105,13 +105,22 @@ public static class PaseoMapper
             AgentType = type,
             State = state,
             ProjectPath = Str(agent, "cwd"),
-            SessionTitle = Str(agent, "title"),
+            // 에이전트 title은 첫 메시지 그대로라, Paseo가 생성한 작업공간 제목(영어)이 있으면 그것을 쓴다
+            SessionTitle = WorkspaceTitle(project) ?? Str(agent, "title"),
             StartedAt = created,
             LastActivityAt = updated,
             IsActive = status is "running" or "initializing" || waiting is not null || backgroundRunning,
             HasBackgroundTasks = backgroundRunning,
             RateLimitResetAt = resetAt
         };
+    }
+
+    // project.workspaceName: Paseo가 제목을 생성했으면 그 제목, 아니면 브랜치·프로젝트 이름(main 등)이라 제목으로 쓰지 않음
+    public static string? WorkspaceTitle(JsonElement? project)
+    {
+        if (project is not { ValueKind: JsonValueKind.Object } p || Str(p, "workspaceName") is not { Length: > 0 } name) return null;
+        var branch = p.TryGetProperty("checkout", out var checkout) ? Str(checkout, "currentBranch") : null;
+        return string.Equals(name, branch, StringComparison.Ordinal) || string.Equals(name, Str(p, "projectName"), StringComparison.Ordinal) ? null : name;
     }
 
     // usage.list_reports.update의 payload.report. 사용할 수 없는 보고서(로그아웃 등)나 모르는 출처면 null

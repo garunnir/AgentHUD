@@ -12,7 +12,8 @@ public sealed class PaseoClient
     private readonly Uri _endpoint;
     private readonly TimeSpan _usageInterval, _pingInterval, _deadAfter, _republishInterval;
     private readonly TimeProvider _time;
-    private readonly Dictionary<string, JsonElement> _agents = [];
+    // 에이전트 ID → (스냅샷, 프로젝트 배치). 프로젝트에 Paseo가 생성한 작업공간 제목이 있다
+    private readonly Dictionary<string, (JsonElement Agent, JsonElement? Project)> _agents = [];
     private readonly Dictionary<string, IReadOnlyList<PaseoLimit>> _usage = [];
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private long _lastReceiveTicks;
@@ -123,7 +124,7 @@ public sealed class PaseoClient
                 _agents.Clear();
                 if (payload.TryGetProperty("entries", out var entries))
                     foreach (var entry in entries.EnumerateArray())
-                        if (entry.TryGetProperty("agent", out var agent) && agent.TryGetProperty("id", out var id) && id.GetString() is { } agentId) _agents[agentId] = agent.Clone();
+                        if (entry.TryGetProperty("agent", out var agent) && agent.TryGetProperty("id", out var id) && id.GetString() is { } agentId) _agents[agentId] = (agent.Clone(), Project(entry));
                 Ready = true;
                 PublishSessions();
                 break;
@@ -131,7 +132,9 @@ public sealed class PaseoClient
                 if (payload.GetProperty("kind").GetString() == "upsert")
                 {
                     var agent = payload.GetProperty("agent");
-                    _agents[agent.GetProperty("id").GetString()!] = agent.Clone();
+                    var agentId = agent.GetProperty("id").GetString()!;
+                    // 업데이트에 project가 없으면 이전 배치를 유지
+                    _agents[agentId] = (agent.Clone(), Project(payload) ?? (_agents.TryGetValue(agentId, out var known) ? known.Project : null));
                 }
                 else if (payload.TryGetProperty("agentId", out var removed) && removed.GetString() is { } removedId) _agents.Remove(removedId);
                 PublishSessions();
@@ -150,8 +153,10 @@ public sealed class PaseoClient
     private void PublishSessions()
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        lock (_agents) SessionsChanged?.Invoke(_agents.Values.Select(x => PaseoMapper.ToSession(x, now)).OfType<AgentSession>().ToArray());
+        lock (_agents) SessionsChanged?.Invoke(_agents.Values.Select(x => PaseoMapper.ToSession(x.Agent, now, x.Project)).OfType<AgentSession>().ToArray());
     }
+
+    private static JsonElement? Project(JsonElement holder) => holder.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.Object ? p.Clone() : null;
 
     private void Touch() => Interlocked.Exchange(ref _lastReceiveTicks, _time.GetUtcNow().UtcTicks);
 

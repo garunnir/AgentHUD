@@ -252,3 +252,4 @@ Paseo.Status.Waiting	Waiting for Paseo…	Paseo 대기 중…
 Settings.PillOnlyWhenPaseoMinimized	Show the minimized pill only while Paseo windows are minimized	Paseo 창이 최소화됐을 때만 알약 표시
 Settings.PillOnlyWhenPaseoMinimizedHint	Applies to the minimized pill. When Paseo is not running the pill is always shown, and notifications still appear while it is hidden.	최소화한 알약에만 적용됩니다. Paseo가 실행 중이 아니면 항상 표시하고, 숨겨져 있어도 알림은 계속 뜹니다.
 Session.OpenPaseo	Double-click → open in Paseo	더블클릭 → Paseo에서 열기
+Headless.Tip	{0} headless runs (claude -p / codex exec)	{0} 헤드리스 실행 (claude -p / codex exec)

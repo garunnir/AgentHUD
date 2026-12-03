@@ -242,6 +242,27 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private readonly Dictionary<string, AgentState> _lastStates = [];
     private readonly TurnTimer _turns = new();
     private bool _soundsPrimed;
+    private readonly HashSet<string> _headlessIds = [];
+    public ObservableCollection<HeadlessGroup> HeadlessGroups { get; } = [];
+    // 실행 중인 헤드리스만 센다. 말풍선에는 최근 5분 안에 끝난 것도 함께, 오류·한도 도달이 있으면 개수를 빨갛게
+    private void UpdateHeadlessGroups(IReadOnlyCollection<AgentSession> headless)
+    {
+        var now = DateTime.UtcNow;
+        var recent = headless.Where(x => !x.IsActive && now - x.LastActivityAt.ToUniversalTime() < TimeSpan.FromMinutes(5)).ToArray();
+        var groups = headless.Where(x => x.IsActive).GroupBy(x => x.AgentType).OrderBy(g => g.Key).Select(g =>
+        {
+            var done = recent.Where(x => x.AgentType == g.Key).ToArray();
+            var lines = g.Select(x => $"▶ {x.DisplayTitle} · {x.ProjectName} ({x.DisplayState})").Concat(done.Select(x => $"✓ {x.DisplayTitle} · {x.ProjectName}"));
+            var problem = g.Concat(done).Any(x => x.DisplayState is AgentState.Error or AgentState.RateLimited);
+            return new HeadlessGroup(g.Key, g.Count(), string.Join(Environment.NewLine, lines.Prepend(Loc.F("Headless.Tip", g.First().DisplayName))), problem);
+        }).ToArray();
+        for (var i = 0; i < groups.Length; i++)
+        {
+            if (i >= HeadlessGroups.Count) HeadlessGroups.Add(groups[i]);
+            else if (HeadlessGroups[i] != groups[i]) HeadlessGroups[i] = groups[i];
+        }
+        while (HeadlessGroups.Count > groups.Length) HeadlessGroups.RemoveAt(HeadlessGroups.Count - 1);
+    }
     private SessionSource _lastSource = SessionSource.None;
     private void PlayStateSounds(IReadOnlyCollection<AgentSession> all)
     {
@@ -421,7 +442,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _cursorUsage.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(CursorUsageStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _antigravity.Updated += () => Dispatcher.BeginInvoke(() => UpdateUsage(_registry.GetAllAgents()));
         IAgentProvider[] providers = [new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), new AntigravityProvider(home)];
-        _sources = new SessionSourceController(() => new AgentDiscoveryService(providers, _registry), _registry, () => PaseoHome.Discover(home, Environment.GetEnvironmentVariable("PASEO_HOME"))?.Endpoint);
+        // Paseo 모드에서도 Claude·Codex만 5초마다 확인해 Paseo가 모르는 헤드리스(claude -p, codex exec) 실행을 함께 표시(로컬 스캔과 동시에 돌지 않으므로 같은 공급자 재사용)
+        _sources = new SessionSourceController(() => new AgentDiscoveryService(providers, _registry), _registry, () => PaseoHome.Discover(home, Environment.GetEnvironmentVariable("PASEO_HOME"))?.Endpoint, headless: [providers[0], _codex]);
         // 출처가 바뀌면 새 목록의 첫 상태는 알리지 않음(전환 때 소리·Discord가 몰아서 울리지 않게). Replace보다 먼저 와야 하므로 Invoke
         _sources.StateChanged += () => Dispatcher.Invoke(() =>
         {
@@ -450,7 +472,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(PaseoStatus)));
         // 띄운 Remote Control이 원격 입력을 기다리는 동안 다시 잠들지 않게 함
         SleepInhibitor.Set(_remote.IsRunning || all.Any(x => x.DisplayState is AgentState.Working or AgentState.Thinking or AgentState.Monitoring));
-        PlayStateSounds(all);
+        // 헤드리스(claude -p, codex exec)는 한 줄씩 보여 주지 않고 에이전트별 "아이콘 + 실행 중 개수" 칸으로 묶으며, 완료 알림도 보내지 않는다.
+        // Claude -p는 프로세스가 끝나면 IsHeadless가 풀리므로 한 번 헤드리스로 본 대화는 같은 대화가 대화형으로 다시 실행될 때까지 헤드리스로 취급
+        foreach (var s in all) { if (s.IsHeadless) _headlessIds.Add(s.Id); else if (s.IsActive) _headlessIds.Remove(s.Id); }
+        _headlessIds.IntersectWith(all.Select(x => x.Id));
+        var headless = all.Where(x => _headlessIds.Contains(x.Id)).ToArray();
+        var interactive = all.Where(x => !_headlessIds.Contains(x.Id)).ToArray();
+        UpdateHeadlessGroups(headless);
+        PlayStateSounds(interactive);
         // 숨긴 세션은 초기화 전까지 숨기되, 새로 대기·완료 상태가 되면 다시 표시
         foreach (var (id, seen) in _dismissed.ToArray())
         {
@@ -458,9 +487,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else if (s.DisplayState != seen && NeedsAttention(s.DisplayState)) _dismissed.Remove(id);
             else _dismissed[id] = s.DisplayState;
         }
-        var next = all.Where(x => !_dismissed.ContainsKey(x.Id) && (x.HasUnreadCompletion || x.IsActive || DateTime.UtcNow - x.LastActivityAt.ToUniversalTime() < TimeSpan.FromSeconds(30))).ToArray();
-        _shownAgents = next.Select(x => x.AgentType).ToHashSet();
-        foreach (var session in _limitNotifier.TakeDue(NotifyVisibleOnly ? next : all)) ShowLimitReset(session);
+        var next = interactive.Where(x => !_dismissed.ContainsKey(x.Id) && (x.HasUnreadCompletion || x.IsActive || DateTime.UtcNow - x.LastActivityAt.ToUniversalTime() < TimeSpan.FromSeconds(30))).ToArray();
+        _shownAgents = next.Concat(headless.Where(x => x.IsActive)).Select(x => x.AgentType).ToHashSet();
+        foreach (var session in _limitNotifier.TakeDue(NotifyVisibleOnly ? next : interactive)) ShowLimitReset(session);
         for (var i = 0; i < next.Length; i++)
         {
             if (i >= Sessions.Count) Sessions.Add(next[i]);
@@ -855,6 +884,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private sealed record Placement(double Left, double Top, double Width = 280, double Height = 220, bool ShowWaitingSymbols = false, int CodexActiveMinutes = 5, bool AutoResume = false, string? ResumePrompt = null, bool NotifyLimitReset = true, bool NotifyVisibleOnly = true, double ClaudeBudget5h = 0, double ClaudeBudgetWeek = 0, string? ClaudeOrgId = null, string CompleteSound = "Asterisk", string? CompleteSoundFile = null, string AskSound = "Exclamation", string? AskSoundFile = null, bool CompleteSoundEnabled = true, bool AskSoundEnabled = true, string? Language = null, string? OpenCodeWorkspaceId = null, bool? ClaudeLinkEnabled = null, bool? ClaudeApiEnabled = null, bool AutoUpdateCheck = true, bool ShowPaceMarker = true, bool DiscordEnabled = false, bool DiscordNotifyAsk = true, bool DiscordNotifyComplete = true, bool NotificationsEnabled = true, bool RemoteControlOnWake = false, int RemoteControlPort = 9, string? RemoteControlPassword = null, string? PaseoMode = null, bool PillOnlyWhenPaseoMinimized = false);
 }
 
+
+// 헤더·알약의 헤드리스 묶음 한 칸: 에이전트 아이콘 + 실행 중 개수, 말풍선에 제목 목록
+public sealed record HeadlessGroup(AgentType AgentType, int Running, string Tip, bool HasProblem)
+{
+    public System.Windows.Media.Brush CountBrush => HasProblem ? System.Windows.Media.Brushes.IndianRed : System.Windows.Media.Brushes.White;
+}
 
 // 하단 사용량 한 줄. UsedPercent가 null이면 막대 없이 텍스트만
 public sealed record UsageRow(AgentType AgentType, string Label, double? UsedPercent, string Text, double? PacePercent = null)

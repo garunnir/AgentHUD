@@ -77,6 +77,15 @@
                         </DataTrigger>
                       </Style.Triggers>
                     </Style>
+    <!-- 헤드리스 묶음 칸(헤더·알약 공용): 에이전트 아이콘 + 실행 중 개수, 말풍선에 제목 목록 -->
+    <DataTemplate x:Key="HeadlessChip" DataType="{x:Type local:HeadlessGroup}">
+      <Border Background="#2A3A4F" CornerRadius="3" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="{Binding Tip}">
+        <StackPanel Orientation="Horizontal">
+          <Viewbox Width="11" Height="11" VerticalAlignment="Center"><Path Stretch="Uniform" Style="{StaticResource AgentIconStyle}"/></Viewbox>
+          <TextBlock Text="{Binding Running}" Foreground="{Binding CountBrush}" FontSize="11" FontWeight="SemiBold" Margin="3,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
   </Window.Resources>
   <Border x:Name="Frame" CornerRadius="14" Background="#EE14171D" BorderBrush="#3AFFFFFF" BorderThickness="1" Padding="14">
     <Border.ContextMenu>
@@ -105,6 +114,9 @@
         <Button DockPanel.Dock="Right" Content="{Binding BellGlyph}" FontFamily="Segoe MDL2 Assets" FontSize="11" Click="Bell_OnClick" Foreground="#91A0B5" Background="Transparent" BorderThickness="0" Padding="8,0" ToolTip="{Binding BellToolTip}"/>
         <Button DockPanel.Dock="Right" Content="&#xE70B;" FontFamily="Segoe MDL2 Assets" FontSize="11" Click="Memo_OnClick" Foreground="#91A0B5" Background="Transparent" BorderThickness="0" Padding="8,0" ToolTip="{local:Tr Main.Memo}"/>
         <TextBlock Text="{Binding ActiveCount}" Foreground="White" FontWeight="Bold" Margin="8,0,0,0"/>
+        <ItemsControl ItemsSource="{Binding HeadlessGroups}" ItemTemplate="{StaticResource HeadlessChip}" VerticalAlignment="Center" Focusable="False">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+        </ItemsControl>
         <!-- 새 버전이 있으면 작은 점만 표시. 설치는 우클릭 메뉴에서 -->
         <Ellipse Width="6" Height="6" Fill="#7AB8FF" Margin="6,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Left" Visibility="{Binding UpdateDotVisibility}" ToolTip="{Binding UpdateDotToolTip}"/>
       </DockPanel>
@@ -227,14 +239,20 @@
       </ItemsControl>
     </Grid>
     <!-- 최소화 모드: 세션별 상태 점만 가로로 나열. 드래그로 이동, 더블클릭으로 복원 -->
-    <ItemsControl x:Name="MiniView" ItemsSource="{Binding Sessions}" Visibility="Collapsed" MinWidth="14" MinHeight="14" Background="Transparent" MouseLeftButtonDown="Mini_OnMouseLeftButtonDown">
-      <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate>
-        <DataTemplate DataType="{x:Type m:AgentSession}">
-          <ContentControl Width="12" Height="18" Margin="2,0" Focusable="False" Template="{StaticResource StatusIndicator}" ToolTip="{Binding ProjectName}"/>
-        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-    </ItemsControl>
+    <StackPanel x:Name="MiniView" Orientation="Horizontal" Visibility="Collapsed" MinWidth="14" MinHeight="14" Background="Transparent" MouseLeftButtonDown="Mini_OnMouseLeftButtonDown">
+      <ItemsControl ItemsSource="{Binding Sessions}" Focusable="False">
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate DataType="{x:Type m:AgentSession}">
+            <ContentControl Width="12" Height="18" Margin="2,0" Focusable="False" Template="{StaticResource StatusIndicator}" ToolTip="{Binding ProjectName}"/>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <!-- 헤드리스 실행은 점 대신 아이콘 + 개수 -->
+      <ItemsControl ItemsSource="{Binding HeadlessGroups}" ItemTemplate="{StaticResource HeadlessChip}" VerticalAlignment="Center" Focusable="False">
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+      </ItemsControl>
+    </StackPanel>
     </Grid>
   </Border>
 </Window>

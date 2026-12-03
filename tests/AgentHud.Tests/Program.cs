@@ -1362,6 +1362,20 @@ turnClock.Now += TimeSpan.FromMinutes(4); turns.Observe("d", AgentState.Working)
 turnClock.Now += TimeSpan.FromMinutes(1);
 Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "turn timer spans Monitoring waits");
 
+// Codex 헤드리스: `codex exec`는 session_meta.originator "codex_exec" / source "exec" (Codex 0.163.0)
+{
+    var execHome = Directory.CreateTempSubdirectory("agenthud-codex-exec-").FullName;
+    var execRoot = Path.Combine(execHome, ".codex", "sessions");
+    Directory.CreateDirectory(execRoot);
+    var stamp = DateTime.UtcNow.ToString("O");
+    await File.WriteAllTextAsync(Path.Combine(execRoot, "rollout-exec.jsonl"), System.Text.Json.JsonSerializer.Serialize(new { timestamp = stamp, type = "session_meta", payload = new { id = "exec1", timestamp = stamp, originator = "codex_exec", source = "exec", cwd = @"C:\p" } }) + Environment.NewLine);
+    await File.WriteAllTextAsync(Path.Combine(execRoot, "rollout-ide.jsonl"), System.Text.Json.JsonSerializer.Serialize(new { timestamp = stamp, type = "session_meta", payload = new { id = "ide1", timestamp = stamp, originator = "codex_vscode", source = "vscode", cwd = @"C:\p" } }) + Environment.NewLine);
+    var execFound = await new CodexProvider(execHome).DiscoverAsync(CancellationToken.None);
+    Assert(execFound.FirstOrDefault(x => x.Id == "codex:exec1") is { IsHeadless: true }, "codex exec rollouts are headless");
+    Assert(execFound.FirstOrDefault(x => x.Id == "codex:ide1") is { IsHeadless: false }, "VS Code Codex conversations are not headless");
+    Directory.Delete(execHome, true);
+}
+
 // Paseo: 에이전트 스냅샷(AgentSnapshotPayload, 데몬 0.18.2) → HUD 세션
 {
     var now = new DateTime(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
@@ -1389,6 +1403,9 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(limited.State == AgentState.RateLimited, "Paseo usage-limit error maps to rate limited");
     Assert(PaseoMapper.ToSession(Agent(new { provider = "codex" }), now)!.AgentType == AgentType.Codex && PaseoMapper.ToSession(Agent(new { provider = "antigravity" }), now)!.AgentType == AgentType.Antigravity, "Paseo provider ids map to agent types");
     Assert(PaseoMapper.ToSession(Agent(new { provider = "goose" }), now) is null, "providers the HUD has no type for are skipped");
+    System.Text.Json.JsonElement Project(string workspaceName) => System.Text.Json.JsonSerializer.SerializeToElement(new { projectKey = "prj", projectName = "proj", workspaceName, checkout = new { cwd = @"Z:epo\proj", currentBranch = "main" } });
+    Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("Design Paseo integration mode"))!.SessionTitle == "Design Paseo integration mode", "Paseo's generated workspace title replaces the first-message agent title");
+    Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("main"))!.SessionTitle == "첫 메시지 그대로" && PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("proj"))!.SessionTitle == "첫 메시지 그대로", "a workspace named after the branch or project is not used as a title");
     Assert(PaseoMapper.ToSession(Agent(new { @internal = true }), now) is null && PaseoMapper.ToSession(Agent(new { background = true }), now) is null && PaseoMapper.ToSession(Agent(new { archivedAt = "2026-12-03T08:00:00.000Z" }), now) is null, "internal, background and archived Paseo agents are hidden");
 
     // usage.list_reports.update의 report (실제 응답에서 계정 정보만 뺀 형태)
@@ -1443,6 +1460,7 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(Volatile.Read(ref publishes) - before >= 3, "the agent list is republished without updates so time-based rules (30 s rows, 5 min checks) re-evaluate");
     await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "upsert", agent = new { id = "a1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:01:00Z", pendingPermissions = new[] { new { id = "p", provider = "claude", name = "Ask", kind = "question" } } } } } });
     Assert(await Eventually(() => lastSessions.Any(x => x is { Id: "paseo:a1", State: AgentState.WaitingForInput })), "agent_update upsert changes state live");
+    Assert(lastSessions.First(x => x.Id == "paseo:a1").SessionTitle == "Generated title", "an agent_update without project keeps the workspace title from the list");
     Assert(await Eventually(() => lastLimits.Any(x => x.Agent == AgentType.ClaudeCode && x.Label == "5h")), "client requests and publishes usage reports");
     Assert(await Eventually(() => daemon.Received.Contains("ping")), "client keeps the socket alive with pings");
     await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "remove", agentId = "a1" } } });
@@ -1458,8 +1476,13 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     var sourceRegistry = new AgentSessionRegistry();
     await using var daemon = new FakePaseoDaemon();
     daemon.Agents.Add(new { id = "a1", provider = "codex", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
-    var options = new SessionSourceController.Options(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(100), PingInterval: TimeSpan.FromMilliseconds(200));
-    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options);
+    var options = new SessionSourceController.Options(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(100), PingInterval: TimeSpan.FromMilliseconds(200), HeadlessInterval: TimeSpan.FromMilliseconds(100));
+    // Paseo가 모르는 `claude -p` 실행(claude:h)과 Paseo가 돌리는 일반 Claude 프로세스(claude:paseo-run)
+    var claudeSide = new MutableProvider(nativeRoot, AgentType.ClaudeCode);
+    claudeSide.Sessions = [
+        new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, IsHeadless = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "claude:paseo-run", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options, headless: [claudeSide]);
     var switches = new List<SessionSource>();
     sources.StateChanged += () => { lock (switches) if (switches.Count == 0 || switches[^1] != sources.Source) switches.Add(sources.Source); };
     sources.Start();
@@ -1470,6 +1493,13 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     await Task.Delay(500);
     Assert(nativeProvider.Calls == callsAtSwitch, "local scanning stops completely while Paseo is used");
     Assert(sourceRegistry.FindSession("codex:native") is null, "local sessions are not mixed into the Paseo list");
+    Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is { IsHeadless: true }), "headless claude -p runs Paseo does not know are shown next to Paseo agents");
+    Assert(sourceRegistry.FindSession("claude:paseo-run") is null && sourceRegistry.FindSession("paseo:a1") is not null, "non-headless Claude processes are not duplicated in Paseo mode");
+    // 프로세스가 끝나면 IsHeadless는 false가 되지만, 완료 전환을 잡도록 계속 표시
+    claudeSide.Sessions = [new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Idle, IsActive = false, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is { HasUnreadCompletion: true }), "a finished headless run stays listed and shows the completion check");
+    claudeSide.Sessions = [];
+    Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is null || sourceRegistry.FindSession("claude:h")!.HasUnreadCompletion), "a headless run the provider no longer reports drops out (unless its check is still unread)");
     await daemon.StopAsync();
     // Windows는 닫힌 루프백 포트 연결 거부에 주소당 약 2초가 걸려(localhost = ::1 + 127.0.0.1) 복귀까지 수 초
     Assert(await Eventually(() => sources.Source == SessionSource.Native && sourceRegistry.FindSession("codex:native") is not null, 15000), "Auto falls back to local files after the reconnect grace");
@@ -1497,6 +1527,14 @@ sealed class CaptureHandler : HttpMessageHandler
         Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
         return new HttpResponseMessage(Status);
     }
+}
+
+sealed class MutableProvider(string root, AgentType type) : IAgentProvider
+{
+    public volatile IReadOnlyList<AgentSession> Sessions = [];
+    public AgentType AgentType => type;
+    public IEnumerable<string> WatchRoots => [root];
+    public Task<IReadOnlyList<AgentSession>> DiscoverAsync(CancellationToken cancellationToken) => Task.FromResult(Sessions);
 }
 
 sealed class FixedProvider(string root, AgentSession session) : IAgentProvider
@@ -1566,7 +1604,7 @@ sealed class FakePaseoDaemon : IAsyncDisposable
                 {
                     case "ping": await SendAsync(new { type = "pong" }); break;
                     case "fetch_agents_request":
-                        await SendAsync(new { type = "session", message = new { type = "fetch_agents_response", payload = new { requestId = "agents", subscriptionId = "s1", entries = Agents.Where(VisibleToClient).Select(a => new { agent = a, project = (object?)null }).ToArray(), pageInfo = new { hasMore = false } } } });
+                        await SendAsync(new { type = "session", message = new { type = "fetch_agents_response", payload = new { requestId = "agents", subscriptionId = "s1", entries = Agents.Where(VisibleToClient).Select(a => new { agent = a, project = (object?)new { projectKey = "prj", projectName = "p", workspaceName = "Generated title", checkout = new { currentBranch = "main" } } }).ToArray(), pageInfo = new { hasMore = false } } } });
                         break;
                     case "usage.list_reports.request":
                         var requestId = msg.GetProperty("requestId").GetString();

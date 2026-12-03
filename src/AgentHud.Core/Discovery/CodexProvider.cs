@@ -58,6 +58,8 @@ public sealed class CodexProvider : IAgentProvider
                     {
                         Id = $"codex:{id}", AgentType = AgentType, ProjectPath = cwd, WorktreePath = GitRoot.Find(cwd),
                         ParentSessionId = GetString(payload, "parent_thread_id") is { } parent ? $"codex:{parent}" : null,
+                        // `codex exec`(비대화형): session_meta.originator "codex_exec" / source "exec" (Codex 0.163.0 확인)
+                        IsHeadless = GetString(payload, "originator") == "codex_exec" || GetString(payload, "source") == "exec",
                         StartedAt = ParseDate(GetString(payload, "timestamp")) ?? file.CreationTimeUtc,
                         LastActivityAt = ParseDate(GetString(root, "timestamp")) ?? ParseDate(GetString(payload, "timestamp")) ?? DateTime.MinValue, State = AgentState.Unknown
                     };
