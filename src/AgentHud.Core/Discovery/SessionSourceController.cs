@@ -25,12 +25,16 @@ public sealed class SessionSourceController : IAsyncDisposable
     private CancellationTokenSource? _connection;
     private Task? _loop;
     private PaseoMode _mode;
-    // Paseo는 자기가 만든 에이전트만 안다. 헤드리스 실행(`claude -p`, `codex exec`)은 Paseo 안에서 띄워도 Paseo에 나오지 않으므로
-    // 이 공급자들로 따로 찾아 Paseo 목록에 덧붙인다. Paseo가 돌리는 Claude는 -p 없이(stream-json) 실행돼 헤드리스로 잡히지 않음
+    // Paseo는 자기가 만든 정상 워크스페이스의 에이전트만 안다. 헤드리스 실행(`claude -p`, `codex exec`)뿐 아니라
+    // Paseo 밖(VS Code·터미널)에서 띄운 세션이나 Paseo 워크스페이스 참조가 깨져 목록에서 빠진 세션도
+    // 이 공급자들로 보완해 Paseo 목록에 덧붙인다(Paseo가 이미 아는 네이티브 세션 ID는 중복 제외)
     private readonly IReadOnlyList<IAgentProvider> _headless;
     private readonly object _merge = new();
-    private IReadOnlyList<AgentSession> _paseoSessions = [], _headlessSessions = [];
+    private IReadOnlyList<AgentSession> _paseoSessions = [], _localFound = [];
+    private IReadOnlySet<string> _currentPaseoNativeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _removedPaseoNativeKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _headlessIds = [];
+    private readonly HashSet<string> _fallbackIds = [];
 
     public SessionSourceController(Func<AgentDiscoveryService> nativeFactory, AgentSessionRegistry registry, Func<Uri?> endpoint, PaseoMode mode = PaseoMode.Auto, Options? options = null, IReadOnlyList<IAgentProvider>? headless = null)
     {
@@ -88,7 +92,13 @@ public sealed class SessionSourceController : IAsyncDisposable
             // 로컬 스캔으로 돌아가기 전에 헤드리스 확인을 멈춤(같은 Claude 공급자를 동시에 쓰지 않게)
             await headlessStop.CancelAsync();
             if (headlessLoop is not null) try { await headlessLoop; } catch (OperationCanceledException) { }
-            lock (_merge) { _paseoSessions = []; _headlessSessions = []; _headlessIds.Clear(); }
+            lock (_merge)
+            {
+                _paseoSessions = []; _localFound = [];
+                _currentPaseoNativeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _removedPaseoNativeKeys.Clear();
+                _headlessIds.Clear(); _fallbackIds.Clear();
+            }
         }
     }
 
@@ -102,7 +112,14 @@ public sealed class SessionSourceController : IAsyncDisposable
             client.SessionsChanged += sessions =>
             {
                 PaseoAgentCount = sessions.Count;
-                lock (_merge) _paseoSessions = sessions;
+                var nativeKeys = client.KnownNativeKeys;
+                lock (_merge)
+                {
+                    _paseoSessions = sessions;
+                    foreach (var old in _currentPaseoNativeKeys) if (!nativeKeys.Contains(old)) _removedPaseoNativeKeys.Add(old);
+                    foreach (var cur in nativeKeys) _removedPaseoNativeKeys.Remove(cur);
+                    _currentPaseoNativeKeys = nativeKeys;
+                }
                 if (!IsPaseoActive) { StopNativeAsync().GetAwaiter().GetResult(); SwitchTo(SessionSource.Paseo); PublishMerged(retainUnread: false); startHeadless(); }
                 else PublishMerged();
             };
@@ -123,8 +140,8 @@ public sealed class SessionSourceController : IAsyncDisposable
         return everReady;
     }
 
-    // 헤드리스로 한 번이라도 보인 대화는 프로세스가 끝나도(IsHeadless=false) 계속 넣어 완료 전환(작업 중 → 대기)이 잡히게 함.
-    // 공급자가 더 돌려주지 않으면(세션 파일 정리) 빠진다
+    // Paseo가 모르는 로컬 세션(헤드리스 + 외부/누락 활성 세션)을 5초마다 보완한다.
+    // 한 번 보인 대화는 프로세스가 끝나도(IsHeadless=false / IsActive=false) 공급자가 돌려주는 동안 유지해 완료 전환(작업 중 → 대기)이 잡히게 함
     private async Task HeadlessLoopAsync(CancellationToken token)
     {
         var interval = _options.HeadlessInterval ?? TimeSpan.FromSeconds(5);
@@ -140,9 +157,15 @@ public sealed class SessionSourceController : IAsyncDisposable
                 }
                 lock (_merge)
                 {
-                    foreach (var s in found) if (s.IsHeadless) _headlessIds.Add(s.Id);
-                    _headlessIds.IntersectWith(found.Select(x => x.Id));
-                    _headlessSessions = found.Where(x => _headlessIds.Contains(x.Id)).Select(x => x with { IsHeadless = true }).ToArray();
+                    _localFound = found;
+                    foreach (var s in found)
+                    {
+                        if (s.IsHeadless) _headlessIds.Add(s.Id);
+                        else if (s.IsActive) _headlessIds.Remove(s.Id);
+                    }
+                    var foundIds = found.Select(x => x.Id).ToHashSet();
+                    _headlessIds.IntersectWith(foundIds);
+                    _fallbackIds.IntersectWith(foundIds);
                 }
                 if (IsPaseoActive) PublishMerged();
             }
@@ -153,7 +176,34 @@ public sealed class SessionSourceController : IAsyncDisposable
 
     private void PublishMerged(bool retainUnread = true)
     {
-        lock (_merge) _registry.Replace(_paseoSessions.Concat(_headlessSessions), retainUnread);
+        lock (_merge)
+        {
+            var merged = new List<AgentSession>(_paseoSessions.Count + _localFound.Count);
+            merged.AddRange(_paseoSessions);
+            foreach (var s in _localFound)
+            {
+                if (IsKnownByPaseo(s)) { _fallbackIds.Remove(s.Id); continue; }
+                if (_headlessIds.Contains(s.Id)) { merged.Add(s with { IsHeadless = true }); continue; }
+                if (s.IsActive) _fallbackIds.Add(s.Id);
+                if (_fallbackIds.Contains(s.Id)) merged.Add(s);
+            }
+            _registry.Replace(merged, retainUnread);
+        }
+    }
+
+    private bool IsKnownByPaseo(AgentSession session)
+    {
+        var activeWork = session.State is AgentState.Working or AgentState.Thinking or AgentState.WaitingForInput or AgentState.WaitingForApproval or AgentState.Starting;
+        bool Matches(string? conversationId)
+        {
+            if (conversationId is not { Length: > 0 }) return false;
+            var key = PaseoMapper.NativeKey(session.AgentType, conversationId);
+            // 현재 Paseo가 들고 있는 에이전트는 무조건 제외. 방금 remove(아카이브 등)된 에이전트는
+            // Idle/Stopped 잔상(Codex 5분 창 등)만 막고, 외부에서 실제로 다시 작업하면 표시
+            return _currentPaseoNativeKeys.Contains(key) || (!activeWork && _removedPaseoNativeKeys.Contains(key));
+        }
+        var parentId = session.ParentSessionId is { } parent && parent.IndexOf(':') is >= 0 and var sep ? parent[(sep + 1)..] : null;
+        return Matches(session.ConversationId) || Matches(parentId);
     }
 
     private void UseNative()

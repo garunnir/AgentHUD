@@ -17,8 +17,11 @@ public sealed class PaseoClient
     private readonly Dictionary<string, IReadOnlyList<PaseoLimit>> _usage = [];
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private long _lastReceiveTicks;
+    private volatile HashSet<string> _knownNativeKeys = new(StringComparer.OrdinalIgnoreCase);
     // 첫 에이전트 목록을 받은 뒤부터 true. 그 전에 끊기면 연결 실패로 본다
     public bool Ready { get; private set; }
+    // 현재 구독 중인 모든 Paseo 에이전트(internal·background·archived·closed 포함)의 네이티브 세션 키 집합
+    public IReadOnlySet<string> KnownNativeKeys => _knownNativeKeys;
     public event Action<IReadOnlyList<AgentSession>>? SessionsChanged;
     public event Action<IReadOnlyList<PaseoLimit>>? UsageChanged;
 
@@ -126,6 +129,7 @@ public sealed class PaseoClient
                     foreach (var entry in entries.EnumerateArray())
                         if (entry.TryGetProperty("agent", out var agent) && agent.TryGetProperty("id", out var id) && id.GetString() is { } agentId) _agents[agentId] = (agent.Clone(), Project(entry));
                 Ready = true;
+                RefreshKnownNativeKeys();
                 PublishSessions();
                 break;
             case "agent_update" when Ready:
@@ -137,6 +141,7 @@ public sealed class PaseoClient
                     _agents[agentId] = (agent.Clone(), Project(payload) ?? (_agents.TryGetValue(agentId, out var known) ? known.Project : null));
                 }
                 else if (payload.TryGetProperty("agentId", out var removed) && removed.GetString() is { } removedId) _agents.Remove(removedId);
+                RefreshKnownNativeKeys();
                 PublishSessions();
                 break;
             case "usage.list_reports.update":
@@ -148,6 +153,17 @@ public sealed class PaseoClient
                 }
                 break;
         }
+    }
+
+    private void RefreshKnownNativeKeys()
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (agent, _) in _agents.Values)
+            if (agent.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String
+                && PaseoMapper.AgentTypeOf(p.GetString()) is { } type)
+                foreach (var nativeId in PaseoMapper.NativeSessionIds(agent))
+                    keys.Add(PaseoMapper.NativeKey(type, nativeId));
+        _knownNativeKeys = keys;
     }
 
     private void PublishSessions()

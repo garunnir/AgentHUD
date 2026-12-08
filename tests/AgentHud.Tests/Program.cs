@@ -1407,6 +1407,9 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("Design Paseo integration mode"))!.SessionTitle == "Design Paseo integration mode", "Paseo's generated workspace title replaces the first-message agent title");
     Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("main"))!.SessionTitle == "첫 메시지 그대로" && PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("proj"))!.SessionTitle == "첫 메시지 그대로", "a workspace named after the branch or project is not used as a title");
     Assert(PaseoMapper.ToSession(Agent(new { @internal = true }), now) is null && PaseoMapper.ToSession(Agent(new { background = true }), now) is null && PaseoMapper.ToSession(Agent(new { archivedAt = "2026-12-03T08:00:00.000Z" }), now) is null, "internal, background and archived Paseo agents are hidden");
+    Assert(PaseoMapper.NativeSessionIds(Agent(new { persistence = new { sessionId = "s-claude", nativeHandle = "s-claude" }, runtimeInfo = new { sessionId = (string?)null } })).SequenceEqual(["s-claude"]), "Claude native session id comes from persistence even while runtimeInfo.sessionId is null");
+    Assert(PaseoMapper.NativeSessionIds(Agent(new { provider = "codex", persistence = new { metadata = new { threadId = "t-codex" } } })).SequenceEqual(["t-codex"]), "Codex native session id falls back to persistence.metadata.threadId");
+    Assert(PaseoMapper.NativeSessionIds(Agent(new { provider = "antigravity", runtimeInfo = new { sessionId = "plugin:{\"version\":1,\"data\":{\"sessionId\":\"ag-1\"}}" } })).SequenceEqual(["ag-1"]), "Antigravity plugin sessionId wrapper is unwrapped");
 
     // usage.list_reports.update의 report (실제 응답에서 계정 정보만 뺀 형태)
     System.Text.Json.JsonElement Report(string source, object windows) => System.Text.Json.JsonSerializer.SerializeToElement(new { id = source + ":x", sourceId = source, report = new { status = "available", windows } });
@@ -1475,14 +1478,22 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     var nativeProvider = new FixedProvider(nativeRoot, new AgentSession { Id = "codex:native", AgentType = AgentType.Codex, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow });
     var sourceRegistry = new AgentSessionRegistry();
     await using var daemon = new FakePaseoDaemon();
-    daemon.Agents.Add(new { id = "a1", provider = "codex", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
+    daemon.Agents.Add(new { id = "a1", provider = "codex", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>(), persistence = new { sessionId = "codex-paseo" } });
+    daemon.Agents.Add(new { id = "c1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>(), persistence = new { sessionId = "paseo-run" } });
     var options = new SessionSourceController.Options(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(100), PingInterval: TimeSpan.FromMilliseconds(200), HeadlessInterval: TimeSpan.FromMilliseconds(100));
-    // Paseo가 모르는 `claude -p` 실행(claude:h)과 Paseo가 돌리는 일반 Claude 프로세스(claude:paseo-run)
+    // Paseo가 모르는 헤드리스(`claude -p`), Paseo가 이미 아는 일반 Claude(claude:paseo-run),
+    // Paseo 목록에서 빠진 활성 Claude(claude:missing), 처음부터 비활성인 과거 Claude(claude:old), Paseo Codex의 자식 스레드
     var claudeSide = new MutableProvider(nativeRoot, AgentType.ClaudeCode);
+    var codexSide = new MutableProvider(nativeRoot, AgentType.Codex);
     claudeSide.Sessions = [
         new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, IsHeadless = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
-        new AgentSession { Id = "claude:paseo-run", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
-    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options, headless: [claudeSide]);
+        new AgentSession { Id = "claude:paseo-run", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "claude:missing", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "claude:old", AgentType = AgentType.ClaudeCode, State = AgentState.Idle, IsActive = false, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    codexSide.Sessions = [
+        new AgentSession { Id = "codex:codex-paseo", AgentType = AgentType.Codex, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "codex:codex-child", AgentType = AgentType.Codex, ParentSessionId = "codex:codex-paseo", State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options, headless: [claudeSide, codexSide]);
     var switches = new List<SessionSource>();
     sources.StateChanged += () => { lock (switches) if (switches.Count == 0 || switches[^1] != sources.Source) switches.Add(sources.Source); };
     sources.Start();
@@ -1494,10 +1505,28 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(nativeProvider.Calls == callsAtSwitch, "local scanning stops completely while Paseo is used");
     Assert(sourceRegistry.FindSession("codex:native") is null, "local sessions are not mixed into the Paseo list");
     Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is { IsHeadless: true }), "headless claude -p runs Paseo does not know are shown next to Paseo agents");
-    Assert(sourceRegistry.FindSession("claude:paseo-run") is null && sourceRegistry.FindSession("paseo:a1") is not null, "non-headless Claude processes are not duplicated in Paseo mode");
-    // 프로세스가 끝나면 IsHeadless는 false가 되지만, 완료 전환을 잡도록 계속 표시
-    claudeSide.Sessions = [new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Idle, IsActive = false, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
-    Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is { HasUnreadCompletion: true }), "a finished headless run stays listed and shows the completion check");
+    Assert(sourceRegistry.FindSession("claude:paseo-run") is null && sourceRegistry.FindSession("paseo:c1") is not null, "Claude sessions already listed by Paseo are not duplicated");
+    Assert(sourceRegistry.FindSession("codex:codex-paseo") is null && sourceRegistry.FindSession("codex:codex-child") is null, "Codex sessions and child threads already listed by Paseo are not duplicated");
+    Assert(sourceRegistry.FindSession("claude:missing") is { IsHeadless: false, State: AgentState.Working }, "active Claude sessions missing from Paseo are shown as local fallback");
+    Assert(sourceRegistry.FindSession("claude:old") is null, "inactive local sessions are not pulled into Paseo mode");
+    // Paseo에 뒤늦게 persistence.sessionId가 채워지면 로컬 보완 행은 즉시 중복 제거
+    claudeSide.Sessions = [.. claudeSide.Sessions, new AgentSession { Id = "claude:late", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    Assert(await Eventually(() => sourceRegistry.FindSession("claude:late") is not null), "a newly started session not yet in Paseo appears via local fallback");
+    await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "upsert", agent = new { id = "c2", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:01:00Z", pendingPermissions = Array.Empty<object>(), persistence = new { sessionId = "late" } } } } });
+    Assert(await Eventually(() => sourceRegistry.FindSession("paseo:c2") is not null && sourceRegistry.FindSession("claude:late") is null), "once Paseo reports the native session id, the local duplicate drops immediately");
+    // Paseo에서 아카이브(remove)된 Codex 세션은 로컬 Idle rollout으로 되살아나지 않음(외부에서 다시 Working이 되면 표시)
+    codexSide.Sessions = [new AgentSession { Id = "codex:codex-paseo", AgentType = AgentType.Codex, State = AgentState.Idle, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "remove", agentId = "a1" } } });
+    Assert(await Eventually(() => sourceRegistry.FindSession("paseo:a1") is null), "archived Paseo agent is removed");
+    await Task.Delay(250);
+    Assert(sourceRegistry.FindSession("codex:codex-paseo") is null, "a recently archived Paseo Codex session does not resurrect as idle fallback");
+    codexSide.Sessions = [new AgentSession { Id = "codex:codex-paseo", AgentType = AgentType.Codex, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    Assert(await Eventually(() => sourceRegistry.FindSession("codex:codex-paseo") is { State: AgentState.Working }), "if an archived conversation actively resumes outside Paseo, it shows up again");
+    // 프로세스가 끝나면 IsHeadless/IsActive는 false가 되지만, 완료 전환을 잡도록 계속 표시
+    claudeSide.Sessions = [
+        new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Idle, IsActive = false, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "claude:missing", AgentType = AgentType.ClaudeCode, State = AgentState.Idle, IsActive = false, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is { HasUnreadCompletion: true } && sourceRegistry.FindSession("claude:missing") is { HasUnreadCompletion: true }), "finished headless and fallback runs stay listed and show the completion check");
     claudeSide.Sessions = [];
     Assert(await Eventually(() => sourceRegistry.FindSession("claude:h") is null || sourceRegistry.FindSession("claude:h")!.HasUnreadCompletion), "a headless run the provider no longer reports drops out (unless its check is still unread)");
     await daemon.StopAsync();

@@ -123,6 +123,46 @@ public static class PaseoMapper
         return string.Equals(name, branch, StringComparison.Ordinal) || string.Equals(name, Str(p, "projectName"), StringComparison.Ordinal) ? null : name;
     }
 
+    // 로컬 공급자 세션(Claude·Codex 등)과 중복 비교할 때 쓰는 정규 키
+    public static string NativeKey(AgentType type, string conversationId) => $"{type}:{conversationId}";
+
+    // Paseo 에이전트 스냅샷이 가리키는 네이티브 대화 ID들(persistence/runtimeInfo). 비어 있으면 빈 열거
+    public static IEnumerable<string> NativeSessionIds(JsonElement agent)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static string? Unwrap(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            if (!raw.StartsWith("plugin:", StringComparison.Ordinal)) return raw;
+            try
+            {
+                using var doc = JsonDocument.Parse(raw.AsMemory("plugin:".Length));
+                if (doc.RootElement.TryGetProperty("data", out var data) && Str(data, "sessionId") is { Length: > 0 } inner) return inner;
+            }
+            catch (JsonException) { }
+            return raw;
+        }
+        IEnumerable<string?> RawCandidates()
+        {
+            if (agent.TryGetProperty("persistence", out var p) && p.ValueKind == JsonValueKind.Object)
+            {
+                yield return Str(p, "sessionId");
+                yield return Str(p, "nativeHandle");
+                if (p.TryGetProperty("metadata", out var m) && m.ValueKind == JsonValueKind.Object)
+                {
+                    yield return Str(m, "threadId");
+                    if (m.TryGetProperty("pluginProviderPersistence", out var pp) && pp.ValueKind == JsonValueKind.Object
+                        && pp.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                        yield return Str(data, "sessionId");
+                }
+            }
+            if (agent.TryGetProperty("runtimeInfo", out var r) && r.ValueKind == JsonValueKind.Object)
+                yield return Str(r, "sessionId");
+        }
+        foreach (var raw in RawCandidates())
+            if (Unwrap(raw) is { Length: > 0 } id && seen.Add(id)) yield return id;
+    }
+
     // usage.list_reports.update의 payload.report. 사용할 수 없는 보고서(로그아웃 등)나 모르는 출처면 null
     public static IReadOnlyList<PaseoLimit>? ParseUsageReport(JsonElement report)
     {
