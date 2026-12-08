@@ -52,9 +52,9 @@ public sealed class PaseoClient
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { return; }
             }
             Touch();
-            // all_providers가 없으면 데몬이 예전 공급자(claude·codex·opencode)만 보여 준다(Antigravity 등 플러그인 공급자가 빠짐)
-            await SendAsync(socket, new { type = "hello", clientId = $"agenthud-{Environment.ProcessId}", clientType = "cli", protocolVersion = 1, capabilities = new Dictionary<string, bool> { ["all_providers"] = true } }, token);
-            await SendAsync(socket, new { type = "session", message = new { type = "fetch_agents_request", requestId = "agents", subscribe = new { } } }, token);
+            // all_providers가 없으면 플러그인 공급자(Antigravity 등)가, background_agents + includeBackground가 없으면 백그라운드 에이전트가 빠진다
+            await SendAsync(socket, new { type = "hello", clientId = $"agenthud-{Environment.ProcessId}", clientType = "cli", protocolVersion = 1, capabilities = new Dictionary<string, bool> { ["all_providers"] = true, ["background_agents"] = true } }, token);
+            await SendAsync(socket, new { type = "session", message = new { type = "fetch_agents_request", requestId = "agents", includeBackground = true, subscribe = new { } } }, token);
             var timers = TimersAsync(socket, linked.Token);
             try { await ReceiveLoopAsync(socket, token); }
             finally { await linked.CancelAsync(); try { await timers; } catch (OperationCanceledException) { } }

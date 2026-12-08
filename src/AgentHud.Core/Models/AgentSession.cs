@@ -34,6 +34,8 @@ public sealed record AgentSession
     public string DisplayTitle => string.IsNullOrWhiteSpace(SessionTitle) ? Loc.T("Session.Untitled") : SessionTitle;
     // Execution modes of the live processes sharing this conversation.
     public bool IsHeadless { get; init; }
+    // Paseo 백그라운드 에이전트/워크스페이스 세션. 목록·알약에서 일반 세션 뒤에 표시한다
+    public bool IsBackground { get; init; }
     // Antigravity: VS Code 확장(~/.gemini/antigravity) 세션만 대화 URI로 열 수 있음 (CLI 전용 ~/.gemini/antigravity-cli는 프로젝트 폴더만)
     public bool SupportsConversationUri { get; init; }
     // 더블클릭 시 VS Code에 전달할 대화 URI (확장 핸들러가 확인된 에이전트만)

@@ -57,7 +57,7 @@ public static class PaseoMapper
     // fetch_agents_response의 entries[].agent / agent_update의 payload.agent (AgentSnapshotPayload), project는 같은 항목의 ProjectPlacementPayload
     public static AgentSession? ToSession(JsonElement agent, DateTime nowUtc, JsonElement? project = null)
     {
-        if (Bool(agent, "internal") || Bool(agent, "background")) return null;
+        if (Bool(agent, "internal")) return null;
         if (agent.TryGetProperty("archivedAt", out var archived) && archived.ValueKind == JsonValueKind.String) return null;
         if (Str(agent, "id") is not { } id || AgentTypeOf(Str(agent, "provider")) is not { } type) return null;
         var status = Str(agent, "status");
@@ -110,6 +110,7 @@ public static class PaseoMapper
             StartedAt = created,
             LastActivityAt = updated,
             IsActive = status is "running" or "initializing" || waiting is not null || backgroundRunning,
+            IsBackground = Bool(agent, "background") || (project is { ValueKind: JsonValueKind.Object } proj && Bool(proj, "background")),
             HasBackgroundTasks = backgroundRunning,
             RateLimitResetAt = resetAt
         };

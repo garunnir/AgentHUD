@@ -16,6 +16,12 @@ var older = a with { Id = "codex:older", AgentType = AgentType.Codex, LastActivi
 var recentIdle = a with { Id = "claude:recent", IsActive = false, LastActivityAt = a.LastActivityAt.AddMinutes(1) };
 registry.Replace([older, a, recentIdle]);
 Assert(registry.GetAllAgents().Select(x => x.Id).SequenceEqual(["claude:recent", a.Id, "codex:older"]), "most recently active sessions are listed first");
+var monitoringNewer = a with { Id = "claude:mon", State = AgentState.Monitoring, HasBackgroundTasks = true, LastActivityAt = a.LastActivityAt.AddMinutes(5) };
+var backgroundNewer = a with { Id = "paseo:bg", State = AgentState.Working, IsBackground = true, LastActivityAt = a.LastActivityAt.AddMinutes(6) };
+registry.Replace([monitoringNewer, backgroundNewer, older, a, recentIdle]);
+Assert(registry.GetAllAgents().Select(x => x.Id).SequenceEqual(["claude:recent", a.Id, "codex:older", "paseo:bg", "claude:mon"]), "background and Monitoring sessions sort after foreground sessions");
+registry.Replace([monitoringNewer with { State = AgentState.Working, HasBackgroundTasks = false }, backgroundNewer, older, a, recentIdle]);
+Assert(registry.GetAllAgents()[0].Id == "claude:mon" && registry.GetAllAgents()[^1].Id == "paseo:bg", "a Monitoring session moves back ahead once it resumes foreground work");
 var testHome = Path.Combine(Path.GetTempPath(), "AgentHud-tests-" + Guid.NewGuid().ToString("N"));
 var completionRegistry = new AgentSessionRegistry();
 completionRegistry.Replace([a with { State = AgentState.Idle }]);
@@ -1406,7 +1412,8 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     System.Text.Json.JsonElement Project(string workspaceName) => System.Text.Json.JsonSerializer.SerializeToElement(new { projectKey = "prj", projectName = "proj", workspaceName, checkout = new { cwd = @"Z:epo\proj", currentBranch = "main" } });
     Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("Design Paseo integration mode"))!.SessionTitle == "Design Paseo integration mode", "Paseo's generated workspace title replaces the first-message agent title");
     Assert(PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("main"))!.SessionTitle == "첫 메시지 그대로" && PaseoMapper.ToSession(Agent(new { title = "첫 메시지 그대로" }), now, Project("proj"))!.SessionTitle == "첫 메시지 그대로", "a workspace named after the branch or project is not used as a title");
-    Assert(PaseoMapper.ToSession(Agent(new { @internal = true }), now) is null && PaseoMapper.ToSession(Agent(new { background = true }), now) is null && PaseoMapper.ToSession(Agent(new { archivedAt = "2026-12-03T08:00:00.000Z" }), now) is null, "internal, background and archived Paseo agents are hidden");
+    Assert(PaseoMapper.ToSession(Agent(new { @internal = true }), now) is null && PaseoMapper.ToSession(Agent(new { archivedAt = "2026-12-03T08:00:00.000Z" }), now) is null, "internal and archived Paseo agents are hidden");
+    Assert(PaseoMapper.ToSession(Agent(new { status = "running", background = true }), now) is { IsBackground: true, State: AgentState.Working, IsActive: true }, "background Paseo agents are kept and flagged as background");
     Assert(PaseoMapper.NativeSessionIds(Agent(new { persistence = new { sessionId = "s-claude", nativeHandle = "s-claude" }, runtimeInfo = new { sessionId = (string?)null } })).SequenceEqual(["s-claude"]), "Claude native session id comes from persistence even while runtimeInfo.sessionId is null");
     Assert(PaseoMapper.NativeSessionIds(Agent(new { provider = "codex", persistence = new { metadata = new { threadId = "t-codex" } } })).SequenceEqual(["t-codex"]), "Codex native session id falls back to persistence.metadata.threadId");
     Assert(PaseoMapper.NativeSessionIds(Agent(new { provider = "antigravity", runtimeInfo = new { sessionId = "plugin:{\"version\":1,\"data\":{\"sessionId\":\"ag-1\"}}" } })).SequenceEqual(["ag-1"]), "Antigravity plugin sessionId wrapper is unwrapped");
@@ -1445,6 +1452,7 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     await using var daemon = new FakePaseoDaemon();
     daemon.Agents.Add(new { id = "a1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
     daemon.Agents.Add(new { id = "g1", provider = "antigravity", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
+    daemon.Agents.Add(new { id = "bg1", provider = "claude", cwd = @"Z:\p", title = "bg", status = "running", background = true, createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>() });
     daemon.Start();
     var client = new PaseoClient(daemon.Endpoint, usageInterval: TimeSpan.FromMinutes(5), pingInterval: TimeSpan.FromMilliseconds(200), republishInterval: TimeSpan.FromMilliseconds(100));
     var publishes = 0;
@@ -1455,8 +1463,9 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     client.UsageChanged += l => lastLimits = l;
     using var cts = new CancellationTokenSource();
     var run = client.RunAsync(cts.Token);
-    Assert(await Eventually(() => lastSessions.Count == 2 && lastSessions.Any(x => x is { Id: "paseo:a1", State: AgentState.Working })), "Paseo client publishes the subscribed agent list");
+    Assert(await Eventually(() => lastSessions.Count == 3 && lastSessions.Any(x => x is { Id: "paseo:a1", State: AgentState.Working })), "Paseo client publishes the subscribed agent list");
     Assert(lastSessions.Any(x => x is { Id: "paseo:g1", AgentType: AgentType.Antigravity }), "client declares all_providers so plugin providers like Antigravity are listed");
+    Assert(lastSessions.Any(x => x is { Id: "paseo:bg1", IsBackground: true }), "client declares background_agents and includeBackground so background agents are listed");
     Assert(daemon.Received.FirstOrDefault() == "hello" && daemon.Received.Contains("fetch_agents_request"), "client says hello before subscribing");
     var before = Volatile.Read(ref publishes);
     await Task.Delay(600);
@@ -1467,7 +1476,7 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(await Eventually(() => lastLimits.Any(x => x.Agent == AgentType.ClaudeCode && x.Label == "5h")), "client requests and publishes usage reports");
     Assert(await Eventually(() => daemon.Received.Contains("ping")), "client keeps the socket alive with pings");
     await daemon.SendAsync(new { type = "session", message = new { type = "agent_update", payload = new { kind = "remove", agentId = "a1" } } });
-    Assert(await Eventually(() => lastSessions.Count == 1 && lastSessions[0].Id == "paseo:g1"), "agent_update remove drops the session");
+    Assert(await Eventually(() => lastSessions.Count == 2 && lastSessions.All(x => x.Id != "paseo:a1")), "agent_update remove drops the session");
     await daemon.DropAsync();
     Assert(await Eventually(() => run.IsCompleted) && run.IsCompletedSuccessfully, "client returns normally when the daemon drops the connection");
 }
@@ -1583,9 +1592,15 @@ sealed class FakePaseoDaemon : IAsyncDisposable
     private System.Net.WebSockets.WebSocket? _socket;
     private readonly SemaphoreSlim _send = new(1, 1);
     public List<object> Agents { get; } = [];
-    // 실제 데몬처럼 all_providers를 선언하지 않은 클라이언트에는 예전 공급자만 보여 줌
-    private bool _allProviders;
-    private bool VisibleToClient(object agent) => _allProviders || System.Text.Json.JsonSerializer.SerializeToElement(agent).GetProperty("provider").GetString() is "claude" or "codex" or "opencode";
+    // 실제 데몬처럼 all_providers·background_agents + includeBackground가 있어야 해당 에이전트를 보여 줌
+    private bool _allProviders, _backgroundAgents;
+    private bool VisibleToClient(object agent, bool includeBackground)
+    {
+        var el = System.Text.Json.JsonSerializer.SerializeToElement(agent);
+        if (!_allProviders && el.GetProperty("provider").GetString() is not ("claude" or "codex" or "opencode")) return false;
+        if (el.TryGetProperty("background", out var bg) && bg.ValueKind == System.Text.Json.JsonValueKind.True && !(_backgroundAgents && includeBackground)) return false;
+        return true;
+    }
     public System.Collections.Concurrent.ConcurrentQueue<string> Received { get; } = new();
     public Uri Endpoint => new($"ws://localhost:{_port}/ws");
     public FakePaseoDaemon()
@@ -1628,12 +1643,17 @@ sealed class FakePaseoDaemon : IAsyncDisposable
                 var msg = doc.RootElement.TryGetProperty("message", out var inner) ? inner : doc.RootElement;
                 var type = msg.GetProperty("type").GetString()!;
                 Received.Enqueue(type);
-                if (type == "hello") _allProviders = msg.TryGetProperty("capabilities", out var caps) && caps.TryGetProperty("all_providers", out var all) && all.ValueKind == System.Text.Json.JsonValueKind.True;
+                if (type == "hello")
+                {
+                    _allProviders = msg.TryGetProperty("capabilities", out var caps) && caps.TryGetProperty("all_providers", out var all) && all.ValueKind == System.Text.Json.JsonValueKind.True;
+                    _backgroundAgents = msg.TryGetProperty("capabilities", out var caps2) && caps2.TryGetProperty("background_agents", out var bgCap) && bgCap.ValueKind == System.Text.Json.JsonValueKind.True;
+                }
                 switch (type)
                 {
                     case "ping": await SendAsync(new { type = "pong" }); break;
                     case "fetch_agents_request":
-                        await SendAsync(new { type = "session", message = new { type = "fetch_agents_response", payload = new { requestId = "agents", subscriptionId = "s1", entries = Agents.Where(VisibleToClient).Select(a => new { agent = a, project = (object?)new { projectKey = "prj", projectName = "p", workspaceName = "Generated title", checkout = new { currentBranch = "main" } } }).ToArray(), pageInfo = new { hasMore = false } } } });
+                        var includeBg = msg.TryGetProperty("includeBackground", out var inc) && inc.ValueKind == System.Text.Json.JsonValueKind.True;
+                        await SendAsync(new { type = "session", message = new { type = "fetch_agents_response", payload = new { requestId = "agents", subscriptionId = "s1", entries = Agents.Where(a => VisibleToClient(a, includeBg)).Select(a => new { agent = a, project = (object?)new { projectKey = "prj", projectName = "p", workspaceName = "Generated title", checkout = new { currentBranch = "main" } } }).ToArray(), pageInfo = new { hasMore = false } } } });
                         break;
                     case "usage.list_reports.request":
                         var requestId = msg.GetProperty("requestId").GetString();
