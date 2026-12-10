@@ -23,7 +23,9 @@ public sealed class PaseoClient
     // 현재 구독 중인 모든 Paseo 에이전트(internal·background·archived·closed 포함)의 네이티브 세션 키 집합
     public IReadOnlySet<string> KnownNativeKeys => _knownNativeKeys;
     public event Action<IReadOnlyList<AgentSession>>? SessionsChanged;
+    public Func<IReadOnlyList<AgentSession>, IReadOnlySet<string>, Task>? SessionsReceived { get; set; }
     public event Action<IReadOnlyList<PaseoLimit>>? UsageChanged;
+    private readonly SemaphoreSlim _publishGate = new(1, 1);
 
     // republishInterval: 업데이트가 없어도 같은 목록을 다시 알리는 주기. 로컬 스캔의 3초 주기처럼 시간 기준 규칙
     // (목록의 30초 표시, 완료 체크 5분, 한도 리셋 알림)이 다시 계산되게 함
@@ -86,7 +88,7 @@ public sealed class PaseoClient
                 await SendAsync(socket, new { type = "session", message = new { type = "usage.list_reports.request", requestId = $"usage-{now.ToUnixTimeSeconds()}" } }, token);
                 nextUsage = now + _usageInterval;
             }
-            if (Ready) PublishSessions();
+            if (Ready) await PublishSessionsAsync(token);
             await Task.Delay(tick, _time, token);
         }
     }
@@ -107,19 +109,20 @@ public sealed class PaseoClient
             } while (!result.EndOfMessage);
             Touch();
             if (result.MessageType != WebSocketMessageType.Text) continue; // 바이너리 프레임(터미널 스트림 등)은 쓰지 않음
-            try { Handle(message.GetBuffer().AsSpan(0, (int)message.Length)); }
+            try { await HandleAsync(message.GetBuffer().AsSpan(0, (int)message.Length).ToArray(), token); }
             catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or KeyNotFoundException) { }
         }
     }
 
-    private void Handle(ReadOnlySpan<byte> json)
+    private async Task HandleAsync(byte[] json, CancellationToken token)
     {
-        using var doc = JsonDocument.Parse(json.ToArray());
+        using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         var msg = root.TryGetProperty("message", out var inner) && inner.ValueKind == JsonValueKind.Object ? inner : root;
         if (!msg.TryGetProperty("type", out var typeElement)) return;
         var payload = msg.TryGetProperty("payload", out var p) ? p : default;
-        // 수신 루프와 타이머(재알림)가 함께 쓰므로 목록 변경과 알림을 한 잠금 안에서 순서대로
+        var publishSessions = false;
+        IReadOnlyList<PaseoLimit>? updatedUsage = null;
         lock (_agents) switch (typeElement.GetString())
         {
             case "fetch_agents_response":
@@ -130,7 +133,7 @@ public sealed class PaseoClient
                         if (entry.TryGetProperty("agent", out var agent) && agent.TryGetProperty("id", out var id) && id.GetString() is { } agentId) _agents[agentId] = (agent.Clone(), Project(entry));
                 Ready = true;
                 RefreshKnownNativeKeys();
-                PublishSessions();
+                publishSessions = true;
                 break;
             case "agent_update" when Ready:
                 if (payload.GetProperty("kind").GetString() == "upsert")
@@ -142,17 +145,19 @@ public sealed class PaseoClient
                 }
                 else if (payload.TryGetProperty("agentId", out var removed) && removed.GetString() is { } removedId) _agents.Remove(removedId);
                 RefreshKnownNativeKeys();
-                PublishSessions();
+                publishSessions = true;
                 break;
             case "usage.list_reports.update":
                 if (payload.TryGetProperty("report", out var report) && report.TryGetProperty("id", out var reportId) && reportId.GetString() is { } key)
                 {
                     if (PaseoMapper.ParseUsageReport(report) is { } limits) _usage[key] = limits;
                     else _usage.Remove(key);
-                    UsageChanged?.Invoke(_usage.Values.SelectMany(x => x).ToArray());
+                    updatedUsage = _usage.Values.SelectMany(x => x).ToArray();
                 }
                 break;
         }
+        if (publishSessions) await PublishSessionsAsync(token);
+        if (updatedUsage is not null) UsageChanged?.Invoke(updatedUsage);
     }
 
     private void RefreshKnownNativeKeys()
@@ -166,10 +171,23 @@ public sealed class PaseoClient
         _knownNativeKeys = keys;
     }
 
-    private void PublishSessions()
+    private async Task PublishSessionsAsync(CancellationToken token)
     {
-        var now = _time.GetUtcNow().UtcDateTime;
-        lock (_agents) SessionsChanged?.Invoke(_agents.Values.Select(x => PaseoMapper.ToSession(x.Agent, now, x.Project)).OfType<AgentSession>().ToArray());
+        await _publishGate.WaitAsync(token);
+        try
+        {
+            var now = _time.GetUtcNow().UtcDateTime;
+            AgentSession[] sessions;
+            IReadOnlySet<string> nativeKeys;
+            lock (_agents)
+            {
+                sessions = _agents.Values.Select(x => PaseoMapper.ToSession(x.Agent, now, x.Project)).OfType<AgentSession>().ToArray();
+                nativeKeys = _knownNativeKeys;
+            }
+            SessionsChanged?.Invoke(sessions);
+            if (SessionsReceived is { } receiver) await receiver(sessions, nativeKeys);
+        }
+        finally { _publishGate.Release(); }
     }
 
     private static JsonElement? Project(JsonElement holder) => holder.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.Object ? p.Clone() : null;

@@ -1,67 +1,73 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using AgentHud.ViewModels;
 
 namespace AgentHud;
 
 public partial class SettingsWindow : Window
 {
-    public SettingsWindow() { InitializeComponent(); MaxHeight = Math.Max(200, SystemParameters.WorkArea.Height - 40); }
+    public SettingsWindow()
+    {
+        InitializeComponent();
+        MaxHeight = Math.Max(200, SystemParameters.WorkArea.Height - 40);
+    }
+
+    private SettingsViewModel? ViewModel => DataContext as SettingsViewModel;
+
     private void Header_OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e) => DragMove();
     private void Close_OnClick(object sender, RoutedEventArgs e) => Close();
+
     private void BrowseSound_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindow main || sender is not FrameworkElement { Tag: string slot }) return;
+        if (ViewModel is not { } vm || sender is not FrameworkElement { Tag: string slot }) return;
         var dialog = new Microsoft.Win32.OpenFileDialog { Filter = Loc.T("Sound.FileFilter"), Title = Loc.T("Sound.PickTitle") };
-        if (dialog.ShowDialog(this) != true) return;
-        if (slot == "Complete") { main.CompleteSoundFile = dialog.FileName; main.CompleteSound = SoundSetting.File; }
-        else { main.AskSoundFile = dialog.FileName; main.AskSound = SoundSetting.File; }
+        if (dialog.ShowDialog(this) == true) vm.SetSoundFile(slot, dialog.FileName);
     }
+
     private void TestSound_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindow main || sender is not FrameworkElement { Tag: string slot }) return;
-        if (slot == "Complete") SoundSetting.Play(main.CompleteSound, main.CompleteSoundFile);
-        else SoundSetting.Play(main.AskSound, main.AskSoundFile);
+        if (ViewModel is { } vm && sender is FrameworkElement { Tag: string slot }) vm.PreviewSound(slot);
     }
-    private void ClaudeLogin_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LoginClaude(this); }
-    private async void ClaudeRefresh_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is not MainWindow main || sender is not System.Windows.Controls.Button button) return;
-        button.IsEnabled = false;
-        try { await main.RefreshClaudeAsync(); } finally { button.IsEnabled = true; }
-    }
-    private void ClaudeLogout_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LogoutClaude(); }
+
+    private void ClaudeLogin_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LoginClaude(this);
+    private async void ClaudeRefresh_OnClick(object sender, RoutedEventArgs e) => await RunBusyAsync(sender, () => ViewModel!.RefreshClaudeAsync());
+    private void ClaudeLogout_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LogoutClaude(this);
+
     private void ClaudeRemoveAccount_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindow main || sender is not FrameworkElement { Tag: string orgId } || string.IsNullOrWhiteSpace(orgId)) return;
-        main.RemoveClaudeAccount(orgId);
+        if (ViewModel is { } vm && sender is FrameworkElement { Tag: string orgId } && !string.IsNullOrWhiteSpace(orgId))
+            vm.RemoveClaudeAccount(this, orgId);
     }
+
     private void DiscordSave_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindow main) return;
-        main.SetDiscordWebhook(DiscordBox.Password);
-        if (DiscordNotifier.IsValidWebhookUrl(DiscordBox.Password.Trim()) || string.IsNullOrWhiteSpace(DiscordBox.Password)) DiscordBox.Clear();
+        if (ViewModel is not { } vm) return;
+        vm.SetDiscordWebhook(DiscordBox.Password);
+        if (DiscordNotifier.IsValidWebhookUrl(DiscordBox.Password.Trim()) || string.IsNullOrWhiteSpace(DiscordBox.Password))
+            DiscordBox.Clear();
     }
-    private async void DiscordTest_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) await main.TestDiscordAsync(); }
-    private void OpenCodeLogin_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LoginOpenCode(this); }
-    private async void OpenCodeRefresh_OnClick(object sender, RoutedEventArgs e)
+
+    private async void DiscordTest_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainWindow main || sender is not System.Windows.Controls.Button button) return;
-        button.IsEnabled = false;
-        try { await main.RefreshOpenCodeAsync(); } finally { button.IsEnabled = true; }
+        if (ViewModel is { } vm) await vm.TestDiscordAsync();
     }
-    private void OpenCodeLogout_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LogoutOpenCode(); }
-    private void CursorLogin_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LoginCursor(this); }
-    private async void CursorRefresh_OnClick(object sender, RoutedEventArgs e)
+
+    private void OpenCodeLogin_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LoginOpenCode(this);
+    private async void OpenCodeRefresh_OnClick(object sender, RoutedEventArgs e) => await RunBusyAsync(sender, () => ViewModel!.RefreshOpenCodeAsync());
+    private void OpenCodeLogout_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LogoutOpenCode(this);
+
+    private void CursorLogin_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LoginCursor(this);
+    private async void CursorRefresh_OnClick(object sender, RoutedEventArgs e) => await RunBusyAsync(sender, () => ViewModel!.RefreshCursorAsync());
+    private void CursorLogout_OnClick(object sender, RoutedEventArgs e) => ViewModel?.LogoutCursor(this);
+
+    private async void CheckUpdate_OnClick(object sender, RoutedEventArgs e) => await RunBusyAsync(sender, () => ViewModel!.CheckUpdateManualAsync());
+
+    private async Task RunBusyAsync(object sender, Func<Task> action)
     {
-        if (DataContext is not MainWindow main || sender is not System.Windows.Controls.Button button) return;
+        if (ViewModel is null || sender is not Button button) return;
         button.IsEnabled = false;
-        try { await main.RefreshCursorAsync(); } finally { button.IsEnabled = true; }
-    }
-    private void CursorLogout_OnClick(object sender, RoutedEventArgs e) { if (DataContext is MainWindow main) main.LogoutCursor(); }
-    private async void CheckUpdate_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (DataContext is not MainWindow main || sender is not System.Windows.Controls.Button button) return;
-        button.IsEnabled = false;
-        try { await main.CheckForUpdateAsync(true); } finally { button.IsEnabled = true; }
+        try { await action(); }
+        finally { button.IsEnabled = true; }
     }
 }

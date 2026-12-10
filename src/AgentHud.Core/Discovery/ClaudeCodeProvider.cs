@@ -69,10 +69,12 @@ public sealed class ClaudeCodeProvider : IAgentProvider
                         StartedAt = startedAt, LastActivityAt = activity, IsHeadless = headless,
                         State = state, IsActive = alive, WakeupAt = wakeupAt,
                         HasBackgroundTasks = hasBackground, RateLimitResetAt = transcript.RateLimitResetAt,
-                        Tokens5h = transcript.Usage?.Where(x => DateTime.UtcNow - x.At <= ShortWindow).Sum(x => x.Tokens) ?? 0,
-                        TokensWeek = transcript.Usage?.Sum(x => x.Tokens) ?? 0,
-                        AccountOrgId = identity.OrganizationUuid, AccountEmail = identity.Email,
-                        ClaudeConfigDir = root.ConfigDir
+                        Claude = new ClaudeTelemetry(
+                            Tokens5h: transcript.Usage?.Where(x => DateTime.UtcNow - x.At <= ShortWindow).Sum(x => x.Tokens) ?? 0,
+                            TokensWeek: transcript.Usage?.Sum(x => x.Tokens) ?? 0,
+                            AccountOrgId: identity.OrganizationUuid,
+                            AccountEmail: identity.Email,
+                            ConfigDir: root.ConfigDir)
                     });
                 }
                 catch (JsonException) { }

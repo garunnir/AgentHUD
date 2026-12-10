@@ -1,4 +1,4 @@
-<Window x:Class="AgentHud.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:m="clr-namespace:AgentHud.Models;assembly=AgentHud.Core" xmlns:local="clr-namespace:AgentHud" Title="Agent HUD" Width="280" Height="220" MinWidth="240" MinHeight="100" WindowStyle="None" ResizeMode="CanResizeWithGrip" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False">
+<Window x:Class="AgentHud.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:m="clr-namespace:AgentHud.Models;assembly=AgentHud.Core" xmlns:local="clr-namespace:AgentHud" xmlns:vm="clr-namespace:AgentHud.ViewModels" Title="Agent HUD" Width="280" Height="220" MinWidth="240" MinHeight="100" WindowStyle="None" ResizeMode="CanResizeWithGrip" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False">
   <Window.Resources>
     <Style x:Key="StatusDot" TargetType="Ellipse">
       <Setter Property="Opacity" Value="1"/>
@@ -78,7 +78,7 @@
                       </Style.Triggers>
                     </Style>
     <!-- 헤드리스 묶음 칸(헤더·알약 공용): 에이전트 아이콘 + 실행 중 개수, 말풍선에 제목 목록 -->
-    <DataTemplate x:Key="HeadlessChip" DataType="{x:Type local:HeadlessGroup}">
+    <DataTemplate x:Key="HeadlessChip" DataType="{x:Type vm:HeadlessGroupViewModel}">
       <Border Background="#2A3A4F" CornerRadius="3" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="{Binding Tip}">
         <StackPanel Orientation="Horizontal">
           <Viewbox Width="11" Height="11" VerticalAlignment="Center"><Path Stretch="Uniform" Style="{StaticResource AgentIconStyle}"/></Viewbox>
@@ -124,7 +124,7 @@
       <ListBox Grid.Row="1" ItemsSource="{Binding Sessions}" Background="Transparent" BorderThickness="0" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled" MouseDoubleClick="List_OnMouseDoubleClick">
         <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0,4"/><Setter Property="Background" Value="Transparent"/></Style></ListBox.ItemContainerStyle>
         <ListBox.ItemTemplate>
-          <DataTemplate DataType="{x:Type m:AgentSession}">
+          <DataTemplate DataType="{x:Type vm:SessionRowViewModel}">
             <Grid Background="Transparent">
               <Grid.ContextMenu>
                 <ContextMenu>
@@ -208,7 +208,7 @@
           </Style>
         </ItemsControl.Style>
         <ItemsControl.ItemTemplate>
-          <DataTemplate DataType="{x:Type local:UsageRow}">
+          <DataTemplate DataType="{x:Type vm:UsageRowViewModel}">
             <Grid Margin="0,1">
               <Grid.ColumnDefinitions><ColumnDefinition Width="56"/><ColumnDefinition Width="*" MinWidth="60"/><ColumnDefinition Width="64"/></Grid.ColumnDefinitions>
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -243,7 +243,7 @@
       <ItemsControl ItemsSource="{Binding Sessions}" Focusable="False">
         <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
         <ItemsControl.ItemTemplate>
-          <DataTemplate DataType="{x:Type m:AgentSession}">
+          <DataTemplate DataType="{x:Type vm:SessionRowViewModel}">
             <ContentControl Width="12" Height="18" Margin="2,0" Focusable="False" Template="{StaticResource StatusIndicator}" ToolTip="{Binding ProjectName}"/>
           </DataTemplate>
         </ItemsControl.ItemTemplate>

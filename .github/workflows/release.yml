@@ -21,8 +21,8 @@ jobs:
         shell: pwsh
         run: ./scripts/update-vda.ps1 -Verify
 
-      - name: Registry checks
-        run: dotnet run --project tests/AgentHud.Tests/AgentHud.Tests.csproj -c Release
+      - name: Tests
+        run: dotnet test tests/AgentHud.Tests/AgentHud.Tests.csproj -c Release
 
       - name: Publish
         shell: pwsh

@@ -95,7 +95,7 @@ public sealed class CodexProvider : IAgentProvider
                                 {
                                     limitWindowReset = ExhaustedWindowReset(body) ?? limitWindowReset;
                                     if (ParseWindow(body, "primary") is { } primary)
-                                        session = session with { PrimaryLimit = primary, SecondaryLimit = ParseWindow(body, "secondary") ?? session.SecondaryLimit };
+                                        session = session with { Codex = new CodexTelemetry(primary, ParseWindow(body, "secondary") ?? session.Codex?.SecondaryLimit) };
                                 }
                                 if (kind is ("event_msg", "task_started" or "user_message")) rateLimitReset = null;
                                 if (kind.Item1 == "event_msg" && UsageLimitMessage(body) is { } limitMessage)

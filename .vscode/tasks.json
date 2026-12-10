@@ -18,18 +18,20 @@
       }
     },
     {
-      "label": "run registry checks",
+      "label": "run tests",
       "type": "process",
       "command": "dotnet",
       "args": [
-        "run",
-        "--project",
+        "test",
         "${workspaceFolder}/tests/AgentHud.Tests/AgentHud.Tests.csproj",
         "--configuration",
         "Debug"
       ],
       "problemMatcher": "$msCompile",
-      "group": "test"
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      }
     },
     {
       "label": "verify VirtualDesktopAccessor",
