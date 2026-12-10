@@ -441,10 +441,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _openCodeGo.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(OpenCodeGoStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _cursorUsage.Updated += () => Dispatcher.BeginInvoke(() => { PropertyChanged?.Invoke(this, new(nameof(CursorUsageStatus))); UpdateUsage(_registry.GetAllAgents()); });
         _antigravity.Updated += () => Dispatcher.BeginInvoke(() => UpdateUsage(_registry.GetAllAgents()));
-        IAgentProvider[] providers = [new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), new AntigravityProvider(home)];
-        // Paseo 모드에서도 Claude·Codex를 5초마다 확인해 Paseo가 모르는 헤드리스(`claude -p`, `codex exec`)와
-        // 외부/누락 활성 세션을 보완 표시한다(로컬 스캔과 동시에 돌지 않으므로 같은 공급자 재사용)
-        _sources = new SessionSourceController(() => new AgentDiscoveryService(providers, _registry), _registry, () => PaseoHome.Discover(home, Environment.GetEnvironmentVariable("PASEO_HOME"))?.Endpoint, headless: [providers[0], _codex]);
+        var antigravity = new AntigravityProvider(home);
+        IAgentProvider[] providers = [new ClaudeCodeProvider(home), _codex, new OpenCodeProvider(home, dataHome: Environment.GetEnvironmentVariable("XDG_DATA_HOME")), new CursorProvider(), antigravity];
+        // Paseo 모드에서도 Claude·Codex·Antigravity를 5초마다 확인해 Paseo가 모르는 헤드리스(`claude -p`, `codex exec`)와
+        // 외부(터미널·VS Code)/누락 활성 세션을 보완 표시한다(로컬 스캔과 동시에 돌지 않으므로 같은 공급자 재사용)
+        _sources = new SessionSourceController(() => new AgentDiscoveryService(providers, _registry), _registry, () => PaseoHome.Discover(home, Environment.GetEnvironmentVariable("PASEO_HOME"))?.Endpoint, headless: [providers[0], _codex, antigravity]);
         // 출처가 바뀌면 새 목록의 첫 상태는 알리지 않음(전환 때 소리·Discord가 몰아서 울리지 않게). Replace보다 먼저 와야 하므로 Invoke
         _sources.StateChanged += () => Dispatcher.Invoke(() =>
         {

@@ -1489,11 +1489,14 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     await using var daemon = new FakePaseoDaemon();
     daemon.Agents.Add(new { id = "a1", provider = "codex", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>(), persistence = new { sessionId = "codex-paseo" } });
     daemon.Agents.Add(new { id = "c1", provider = "claude", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>(), persistence = new { sessionId = "paseo-run" } });
+    daemon.Agents.Add(new { id = "g1", provider = "antigravity", cwd = @"Z:\p", title = "t", status = "running", createdAt = "2026-12-03T08:00:00Z", updatedAt = "2026-12-03T08:00:00Z", pendingPermissions = Array.Empty<object>(), runtimeInfo = new { sessionId = "plugin:{\"version\":1,\"data\":{\"sessionId\":\"ag-paseo\"}}" } });
     var options = new SessionSourceController.Options(TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(400), TimeSpan.FromMilliseconds(100), PingInterval: TimeSpan.FromMilliseconds(200), HeadlessInterval: TimeSpan.FromMilliseconds(100));
     // Paseo가 모르는 헤드리스(`claude -p`), Paseo가 이미 아는 일반 Claude(claude:paseo-run),
-    // Paseo 목록에서 빠진 활성 Claude(claude:missing), 처음부터 비활성인 과거 Claude(claude:old), Paseo Codex의 자식 스레드
+    // Paseo 목록에서 빠진 활성 Claude(claude:missing), 처음부터 비활성인 과거 Claude(claude:old), Paseo Codex의 자식 스레드,
+    // Paseo가 아는 Antigravity(ag-paseo)와 외부 agy CLI 세션(ag-cli)
     var claudeSide = new MutableProvider(nativeRoot, AgentType.ClaudeCode);
     var codexSide = new MutableProvider(nativeRoot, AgentType.Codex);
+    var antigravitySide = new MutableProvider(nativeRoot, AgentType.Antigravity);
     claudeSide.Sessions = [
         new AgentSession { Id = "claude:h", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, IsHeadless = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
         new AgentSession { Id = "claude:paseo-run", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
@@ -1502,7 +1505,10 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     codexSide.Sessions = [
         new AgentSession { Id = "codex:codex-paseo", AgentType = AgentType.Codex, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
         new AgentSession { Id = "codex:codex-child", AgentType = AgentType.Codex, ParentSessionId = "codex:codex-paseo", State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
-    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options, headless: [claudeSide, codexSide]);
+    antigravitySide.Sessions = [
+        new AgentSession { Id = "antigravity:ag-paseo", AgentType = AgentType.Antigravity, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow },
+        new AgentSession { Id = "antigravity:ag-cli", AgentType = AgentType.Antigravity, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
+    await using var sources = new SessionSourceController(() => new AgentDiscoveryService([nativeProvider], sourceRegistry), sourceRegistry, () => daemon.Endpoint, PaseoMode.Auto, options, headless: [claudeSide, codexSide, antigravitySide]);
     var switches = new List<SessionSource>();
     sources.StateChanged += () => { lock (switches) if (switches.Count == 0 || switches[^1] != sources.Source) switches.Add(sources.Source); };
     sources.Start();
@@ -1517,6 +1523,8 @@ Assert(turns.Observe("d", AgentState.Completed) == TimeSpan.FromMinutes(7), "tur
     Assert(sourceRegistry.FindSession("claude:paseo-run") is null && sourceRegistry.FindSession("paseo:c1") is not null, "Claude sessions already listed by Paseo are not duplicated");
     Assert(sourceRegistry.FindSession("codex:codex-paseo") is null && sourceRegistry.FindSession("codex:codex-child") is null, "Codex sessions and child threads already listed by Paseo are not duplicated");
     Assert(sourceRegistry.FindSession("claude:missing") is { IsHeadless: false, State: AgentState.Working }, "active Claude sessions missing from Paseo are shown as local fallback");
+    Assert(sourceRegistry.FindSession("antigravity:ag-paseo") is null && sourceRegistry.FindSession("paseo:g1") is not null, "Antigravity sessions already listed by Paseo are not duplicated");
+    Assert(sourceRegistry.FindSession("antigravity:ag-cli") is { IsHeadless: false, State: AgentState.Working }, "active external Antigravity CLI sessions missing from Paseo are shown as local fallback");
     Assert(sourceRegistry.FindSession("claude:old") is null, "inactive local sessions are not pulled into Paseo mode");
     // Paseo에 뒤늦게 persistence.sessionId가 채워지면 로컬 보완 행은 즉시 중복 제거
     claudeSide.Sessions = [.. claudeSide.Sessions, new AgentSession { Id = "claude:late", AgentType = AgentType.ClaudeCode, State = AgentState.Working, IsActive = true, StartedAt = DateTime.UtcNow, LastActivityAt = DateTime.UtcNow }];
