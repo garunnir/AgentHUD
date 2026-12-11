@@ -23,7 +23,7 @@ namespace AgentHud.Discovery;
 public sealed class AntigravityProvider : IAgentProvider
 {
     private const string Prefix = "antigravity:";
-    // 요약 행이 없는 -wal은 이 시간 안에 갱신된 것만 실행 중으로 본다(비정상 종료로 남은 -wal 배제)
+    // -wal은 이 시간 안에 갱신된 것만 실행 중으로 본다(비정상 종료로 남은 오래된 -wal 배제)
     private static readonly TimeSpan LiveWalWindow = TimeSpan.FromMinutes(10);
     private readonly (string Root, bool IsVsCode)[] _roots;
     private readonly TimeProvider _time;
@@ -67,7 +67,7 @@ public sealed class AntigravityProvider : IAgentProvider
     {
         var database = Path.Combine(root, "conversation_summaries.db");
         var conversations = Path.Combine(root, "conversations");
-        var wal = LiveWal(conversations);
+        var wal = LiveWal(conversations, now);
         if (File.Exists(database))
         {
             try
@@ -139,7 +139,7 @@ public sealed class AntigravityProvider : IAgentProvider
             cancellationToken.ThrowIfCancellationRequested();
             var key = root + "\0" + id;
             liveKeys.Add(key);
-            if (now - walAt > LiveWalWindow || !running()) continue;
+            if (!running()) continue;
             if (!_liveInfo.TryGetValue(key, out var info))
             {
                 if (IsSubagent(root, id)) { _liveInfo[key] = ("", null, true); continue; }
@@ -273,16 +273,17 @@ public sealed class AntigravityProvider : IAgentProvider
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    // conversations/<id>.db-wal → 마지막 쓰기 시각
-    private static Dictionary<string, DateTime> LiveWal(string conversations)
+    // conversations/<id>.db-wal → 마지막 쓰기 시각 (비정상 종료로 남은 오래된 -wal 배제)
+    private static Dictionary<string, DateTime> LiveWal(string conversations, DateTime now)
     {
         var result = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         try
         {
             if (!Directory.Exists(conversations)) return result;
-            // 읽기 전용으로 연 쪽(다른 도구 등)이 남긴 빈 -wal은 쓰기 중이 아니므로 제외
+            // 읽기 전용으로 연 쪽(다른 도구 등)이 남긴 빈 -wal과 오래된 -wal은 쓰기 중이 아니므로 제외
             foreach (var file in new DirectoryInfo(conversations).EnumerateFiles("*.db-wal"))
-                if (file.Length > 0) result[file.Name[..^".db-wal".Length]] = file.LastWriteTimeUtc;
+                if (file.Length > 0 && now - file.LastWriteTimeUtc <= LiveWalWindow)
+                    result[file.Name[..^".db-wal".Length]] = file.LastWriteTimeUtc;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return result;

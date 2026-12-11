@@ -190,6 +190,62 @@ public sealed class AntigravityTests
     }
 
     [Fact]
+    public async Task StaleWalDoesNotReviveFinishedOrOldSummarySessions()
+    {
+        using var home = new TempDir("agy-stale-wal");
+        var clock = new TestTimeProvider { Now = new DateTimeOffset(2026, 12, 11, 2, 0, 0, TimeSpan.Zero) };
+        var provider = new AntigravityProvider(home, clock, () => true);
+
+        var root = Path.Combine(home, ".gemini", "antigravity-cli");
+        var conversations = Path.Combine(root, "conversations");
+        Directory.CreateDirectory(conversations);
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(root, "conversation_summaries.db"), Pooling = false }.ToString()))
+        {
+            await db.OpenAsync();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "", preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0,
+                  last_modified_time datetime NOT NULL, workspace_uris text NOT NULL, status text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "",
+                  not_fully_idle numeric NOT NULL DEFAULT false, killed numeric NOT NULL DEFAULT false, last_user_input_time datetime NOT NULL, agent_name text NOT NULL DEFAULT "", PRIMARY KEY (conversation_id));
+                INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, parent_conversation_id, not_fully_idle, killed, last_user_input_time) VALUES
+                  ('old-crashed', 'Old crashed', '', 4, '2026-12-10 16:00:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_RUNNING', '', 1, 0, '2026-12-10 15:50:00+00:00'),
+                  ('old-idle', 'Old idle', '', 4, '2026-12-10 16:00:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-12-10 15:50:00+00:00'),
+                  ('recent-idle', 'Recent idle', '', 4, '2026-12-11 01:30:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-12-11 01:20:00+00:00'),
+                  ('resumed', 'Resumed old', '', 4, '2026-12-10 16:00:00+00:00', '["file:///C:/work/a"]', 'CASCADE_RUN_STATUS_IDLE', '', 0, 0, '2026-12-10 15:50:00+00:00');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        void Wal(string id, DateTime at)
+        {
+            var path = Path.Combine(conversations, id + ".db-wal");
+            File.WriteAllBytes(path, new byte[32]);
+            File.SetLastWriteTimeUtc(path, at);
+        }
+
+        // 오래된 -wal이 요약보다 몇 초 뒤에 남아 있어도 ActiveWindow/Idle을 깨지 않아야 함
+        Wal("old-crashed", new DateTime(2026, 12, 10, 16, 0, 5, DateTimeKind.Utc));
+        Wal("old-idle", new DateTime(2026, 12, 10, 16, 0, 5, DateTimeKind.Utc));
+        Wal("recent-idle", new DateTime(2026, 12, 11, 1, 30, 5, DateTimeKind.Utc));
+        // 최근(LiveWalWindow 이내)에 쓰인 -wal은 오래된 요약 행을 재개된 실행 중 대화로 인식해야 함
+        var resumedWalAt = clock.Now.UtcDateTime.AddSeconds(-5);
+        Wal("resumed", resumedWalAt);
+
+        var sessions = (await provider.DiscoverAsync(CancellationToken.None)).ToDictionary(x => x.Id[12..]);
+        Assert.DoesNotContain("old-crashed", sessions.Keys);
+        Assert.DoesNotContain("old-idle", sessions.Keys);
+
+        Assert.True(sessions.TryGetValue("recent-idle", out var recentIdle));
+        Assert.Equal(AgentState.Idle, recentIdle.State);
+        Assert.False(recentIdle.IsActive);
+
+        Assert.True(sessions.TryGetValue("resumed", out var resumed));
+        Assert.Equal(AgentState.Working, resumed.State);
+        Assert.True(resumed.IsActive);
+        Assert.Equal(resumedWalAt, resumed.LastActivityAt);
+    }
+
+    [Fact]
     public void UsageParsingAndStartInfo()
     {
         var fetched = new DateTime(2026, 11, 30, 14, 0, 0, DateTimeKind.Utc);
